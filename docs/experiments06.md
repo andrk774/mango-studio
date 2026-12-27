@@ -75,7 +75,7 @@ UTC,C,RH,hPa,source,event,channel
 
 ## Локальные проверки
 
-После сборки Studio из каталога mango-lab выполните
+После сборки Studio из каталога mango-studio выполните
 
 ```sh
 node tests/experiments06.cjs

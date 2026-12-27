@@ -1,3 +1,39 @@
+**/node_modules/
+**/.env
+**/.env.*
+!**/.env.example
+**/secrets/
+**/private/
+**/generated/
+**/artifacts/
+**/data/
+**/backups/
+**/coverage/
+**/.runtime/
+**/config.json
+**/identity.json
+**/*.log
+**/*.pid
+**/*.dump
+**/*.pem
+**/*.key
+**/*.apk
+**/*.jar
+**/__pycache__/
+**/bin/
+**/keycloak-libs/
+**/validator-classes/
+
+# Local artifacts and credentials
+/artifacts/
+/output/
+**/*.private.json
+**/*.private.env
+*.dpapi
+*.p12
+*.pfx
+
+# Project files
 out/
 *.db
 *.db-*
@@ -28,3 +64,4 @@ mango-scores.json*
 !fpv/data/
 fpv/data/*
 !fpv/data/terrain.json
+!/.env.example

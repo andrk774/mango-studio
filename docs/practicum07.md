@@ -53,4 +53,4 @@
 
 ## Проверка без оборудования
 
-Из корня mango-lab после штатной сборки запустите `node tests/practicum07.cjs`, `python3 tests/practicum07.py`, `g++ -std=c++17 tests/practicum07.cpp -o /tmp/practicum07 && /tmp/practicum07`. Тесты используют C, Node.js, Chromium, Playwright и paho-mqtt. Для брокера выполните `go test ./...` из каталога mqtt. Проверки в браузере используют макеты и не включают физическое управление.
+Из корня mango-studio после штатной сборки запустите `node tests/practicum07.cjs`, `python3 tests/practicum07.py`, `g++ -std=c++17 tests/practicum07.cpp -o /tmp/practicum07 && /tmp/practicum07`. Тесты используют C, Node.js, Chromium, Playwright и paho-mqtt. Для брокера выполните `go test ./...` из каталога mqtt. Проверки в браузере используют макеты и не включают физическое управление.

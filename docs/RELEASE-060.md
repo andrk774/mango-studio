@@ -24,7 +24,7 @@
 
 ## Выпуск и проверки
 
-В корне `mango-lab` выполните `npm ci --ignore-scripts` и `bash tools/check06.sh`. Нужны Node 24, Go 1.27.4, Python 3.12, paho-mqtt 2.1.0, markdown-it-py 4.0.0, Playwright с исполняемым файлом `chromium` в PATH, OpenSSL и компиляторы C/C++. В GitHub Actions запуск определён в `.github/workflows/mango-studio.yml` корня репозитория. В отчёт входят журнал, ведомость зависимостей и статические пробелы перевода FPV. Для опубликованного коммита ec44157 [запуск Actions](https://github.com/andrk774/mango-ecosystem/actions/runs/51124792807) завершился успешно. После изменений сверяйте SHA запуска с нужной ревизией.
+В корне `mango-studio` выполните `npm ci --ignore-scripts` и `bash tools/check06.sh`. Нужны Node 24, Go 1.27.4, Python 3.12, paho-mqtt 2.1.0, markdown-it-py 4.0.0, Playwright с исполняемым файлом `chromium` в PATH, OpenSSL и компиляторы C/C++. В GitHub Actions запуск определён в `.github/workflows/mango-studio.yml` корня репозитория. В отчёт входят журнал, ведомость зависимостей и статические пробелы перевода FPV. Для опубликованного коммита ec44157 [запуск Actions](https://github.com/andrk774/mango-ecosystem/actions/runs/51124792807) завершился успешно. После изменений сверяйте SHA запуска с нужной ревизией.
 
 `STUDIO_CYCLES=60 STUDIO_DWELL_MS=1600 python3 tests/soak06.py` запускается при работающем сервере. Проверяются время до первого экрана, размер файла, восстановление WebGL, число живых контекстов sky, iframe и размер JS-кучи после принудительной сборки мусора. Бюджеты для тестовой машины составляют 8 с, 12 МиБ, 0 активных контекстов после выхода и менее 16 МиБ прироста кучи за серию. Замер не охватывает драйвер и всю память GPU.
 

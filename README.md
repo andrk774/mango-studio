@@ -42,10 +42,11 @@ Mango Lab и Mango FPV теперь открываются в одном окн�
 
 ## Сборка из Git
 
-Папка `mango-lab` сохранена для совместимости ссылок. Из корня репозитория выполните команды с Node.js 24 и Python 3.12.
+Потребуются Node.js 24 и Python 3.12. Если репозиторий уже скачан, откройте каталог с `package.json` и начните с `npm ci`.
 
 ```sh
-cd mango-lab
+git clone https://github.com/andrk774/mango-studio.git
+cd mango-studio
 npm ci --ignore-scripts
 npm run build
 npm test

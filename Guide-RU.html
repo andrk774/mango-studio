@@ -36,8 +36,9 @@
 <p><img src="docs/screenshots/Studio.png" alt="Главный экран Mango Studio" /></p>
 <p><a href="docs/screenshots/Studio-mobile.png">На телефоне</a> · <a href="#p12">Лётная школа</a> · <a href="#p15">Управление</a> · <a href="#p16">Локальные гонки</a> · <a href="#p17">Приложения Windows, Android и Linux</a></p>
 <h2>Сборка из Git</h2>
-<p>Папка <code>mango-lab</code> сохранена для совместимости ссылок. Из корня репозитория выполните команды с Node.js 24 и Python 3.12.</p>
-<pre><code class="language-sh">cd mango-lab
+<p>Потребуются Node.js 24 и Python 3.12. Если репозиторий уже скачан, откройте каталог с <code>package.json</code> и начните с <code>npm ci</code>.</p>
+<pre><code class="language-sh">git clone https://github.com/andrk774/mango-studio.git
+cd mango-studio
 npm ci --ignore-scripts
 npm run build
 npm test
@@ -2124,7 +2125,7 @@ SCREEN_DIR=/tmp STUDIO_MINUTES=120 python3 tests/session07.py
 <p>В «Почтовые пути» выберите уровень. Первая посылка расположена над стрелкой A. Переключите A и нужную развилку B или C, чтобы проложить путь к станции того же номера, затем отправьте. Ошибка сбрасывает текущий уровень.</p>
 <p>Для будущей сверки на ESP32-P4 соберите две отдельные конфигурации ESP-IDF из каталога retro с параметрами <code>idf.py -B build16 -DMANGO_BENCH_ROWS=16 build</code> и <code>idf.py -B build240 -DMANGO_BENCH_ROWS=240 build</code>. Полный буфер требует 153 600 байт доступной DMA-памяти. Сравните одну сцену без нажатий по строкам RETRO. Поле free показывает свободную внутреннюю память в байтах, frame_us — среднее время формирования и передачи за 60 кадров в мкс. Этот режим ещё не собран и не измерен на P4.</p>
 <h2>Проверка без оборудования</h2>
-<p>Из корня mango-lab после штатной сборки запустите <code>node tests/practicum07.cjs</code>, <code>python3 tests/practicum07.py</code>, <code>g++ -std=c++17 tests/practicum07.cpp -o /tmp/practicum07 &amp;&amp; /tmp/practicum07</code>. Тесты используют C, Node.js, Chromium, Playwright и paho-mqtt. Для брокера выполните <code>go test ./...</code> из каталога mqtt. Проверки в браузере используют макеты и не включают физическое управление.</p>
+<p>Из корня mango-studio после штатной сборки запустите <code>node tests/practicum07.cjs</code>, <code>python3 tests/practicum07.py</code>, <code>g++ -std=c++17 tests/practicum07.cpp -o /tmp/practicum07 &amp;&amp; /tmp/practicum07</code>. Тесты используют C, Node.js, Chromium, Playwright и paho-mqtt. Для брокера выполните <code>go test ./...</code> из каталога mqtt. Проверки в браузере используют макеты и не включают физическое управление.</p>
 </section><a href="#menu">К содержанию ↑</a><section id="p6"><h1>Mango Studio 0.6.0 Preview · установка и проверка</h1>
 <h2>Как попробовать новую версию</h2>
 <ol>
@@ -2142,7 +2143,7 @@ SCREEN_DIR=/tmp STUDIO_MINUTES=120 python3 tests/session07.py
 <p>Сохраните JSON старой версии и отдельный экспорт новых работ. Не перезаписывайте единственную копию. Верните прежний каталог целиком. Для PWA закройте все вкладки и откройте прежний сервер в отдельном профиле браузера. Убедитесь, что внизу страницы нужная версия. Импортируйте старый JSON, откройте схему и воспроизведите контрольный повтор. При ошибке сохраните исходный файл и вернитесь в прежний профиль. Старая версия может отклонить поля 0.6 или не прочитать новый формат хранения повторов.</p>
 <p>Для Android выгрузите копию <strong>до</strong> удаления APK. Одноразовая тестовая подпись меняется от сборки к сборке. При несовпадении подписи Android блокирует обновление поверх приложения. Удаление уничтожает локальное хранилище. Восстанавливайте только проверенную копию. Устройства ESP32 требуют отдельного резерва исходной прошивки, схемы разделов и настроек.</p>
 <h2>Выпуск и проверки</h2>
-<p>В корне <code>mango-lab</code> выполните <code>npm ci --ignore-scripts</code> и <code>bash tools/check06.sh</code>. Нужны Node 24, Go 1.27.4, Python 3.12, paho-mqtt 2.1.0, markdown-it-py 4.0.0, Playwright с исполняемым файлом <code>chromium</code> в PATH, OpenSSL и компиляторы C/C++. В GitHub Actions запуск определён в <code>.github/workflows/mango-studio.yml</code> корня репозитория. В отчёт входят журнал, ведомость зависимостей и статические пробелы перевода FPV. Для опубликованного коммита ec44157 <a href="https://github.com/andrk774/mango-ecosystem/actions/runs/51124792807">запуск Actions</a> завершился успешно. После изменений сверяйте SHA запуска с нужной ревизией.</p>
+<p>В корне <code>mango-studio</code> выполните <code>npm ci --ignore-scripts</code> и <code>bash tools/check06.sh</code>. Нужны Node 24, Go 1.27.4, Python 3.12, paho-mqtt 2.1.0, markdown-it-py 4.0.0, Playwright с исполняемым файлом <code>chromium</code> в PATH, OpenSSL и компиляторы C/C++. В GitHub Actions запуск определён в <code>.github/workflows/mango-studio.yml</code> корня репозитория. В отчёт входят журнал, ведомость зависимостей и статические пробелы перевода FPV. Для опубликованного коммита ec44157 <a href="https://github.com/andrk774/mango-ecosystem/actions/runs/51124792807">запуск Actions</a> завершился успешно. После изменений сверяйте SHA запуска с нужной ревизией.</p>
 <p><code>STUDIO_CYCLES=60 STUDIO_DWELL_MS=1600 python3 tests/soak06.py</code> запускается при работающем сервере. Проверяются время до первого экрана, размер файла, восстановление WebGL, число живых контекстов sky, iframe и размер JS-кучи после принудительной сборки мусора. Бюджеты для тестовой машины составляют 8 с, 12 МиБ, 0 активных контекстов после выхода и менее 16 МиБ прироста кучи за серию. Замер не охватывает драйвер и всю память GPU.</p>
 <h3>Артефакты и подпись</h3>
 <ul>
@@ -4425,7 +4426,7 @@ SCREEN_DIR=/tmp STUDIO_MINUTES=120 python3 tests/session07.py
 </tbody>
 </table>
 <h2>Как повторить</h2>
-<p>В каталоге <code>mango-lab</code> установите инструменты по <a href="#p23">инструкции сборки</a> и <a href="#p6">руководству по версии</a>. Для основной проверки нужен Chromium в PATH. Прогоны используют временные профили и локальные порты. Запускайте их в тестовой среде без рабочих данных.</p>
+<p>В каталоге <code>mango-studio</code> установите инструменты по <a href="#p23">инструкции сборки</a> и <a href="#p6">руководству по версии</a>. Для основной проверки нужен Chromium в PATH. Прогоны используют временные профили и локальные порты. Запускайте их в тестовой среде без рабочих данных.</p>
 <pre><code class="language-bash">npm ci --ignore-scripts
 python3 -m pip install -r tests/requirements.txt
 bash tools/check06.sh
@@ -4594,7 +4595,7 @@ STUDIO_BROWSER=webkit STUDIO_HEADLESS=0 xvfb-run -a python3 tests/vault06.py
 <p>В Lab → Display пиксели 128 × 64 можно добавлять и стирать с сеткой. PNG содержит только чёрный и белый цвета. Заголовок C хранит строки от старшего бита к младшему. JSON «Маяков» содержит массив <code>walls</code> из уникальных номеров клеток 1–47. Предпросмотр проверяет достижимость клетки 48 из 0 и показывает минимум ходов.</p>
 <p>Для проверки кадров «Солнечного рейса» сохраните тестовую main.c из раздела Retro. В отдельной копии проекта замените ею <code>retro/main/main.c</code>, соберите для своей ревизии P4 и запишите строки <code>FRAME</code> из последовательного терминала. В той же вкладке загрузите журнал и проверьте сравнение. Сравниваются все нажатия и 32-битные контрольные суммы логических кадров RGB565 160 × 120. Физический дисплей и качество вывода так не проверяются.</p>
 <h2>Локальные проверки</h2>
-<p>После сборки Studio из каталога mango-lab выполните</p>
+<p>После сборки Studio из каталога mango-studio выполните</p>
 <pre><code class="language-sh">node tests/experiments06.cjs
 python3 tests/experiments06.py
 python3 tests/experiments06_panels.py
@@ -4640,7 +4641,7 @@ python3 tests/experiments06_panels.py
 <p>В командной гонке составы чередуются по порядку входа. Суммируются два лучших финиша каждой команды. Во время гонки видны задержка контрольных ответов WebSocket, пропущенные ответы и время успешной синхронизации. Это оценка состояния соединения. Зритель может следовать за лидером или переключать пилотов вручную и включить проектор.</p>
 <p>После финиша ведущий может выгрузить CSV с результатами и событиями. Судейский повтор использует серверные позиции с частотой 5 Гц. Сезон определяется при запуске по месяцу UTC или параметру <code>FPV_SEASON</code>. В файле <code>FPV_SCORES</code> сохраняются рейтинг, до 12 предыдущих сезонов и результаты до 64 турниров. После перезапуска можно посмотреть завершённую квалификацию и финал. Состояние незавершённых комнат и текущие соединения не переносятся.</p>
 <h2>Проверка</h2>
-<p>В каталоге <code>mango-lab</code> выполните <code>node --test tests/flight06.mjs</code>. После сборки запустите отдельный локальный сервер с временным файлом очков. В другом терминале с тем же <code>FPV_PORT</code> выполните <code>node tests/flight06-room.mjs</code> и <code>python3 tests/flight06.py</code>. Первый сценарий проверяет сервер и смену ведущего. Второй использует Chromium, Playwright и эмуляцию HID. Реальный пульт и плата не требуются.</p>
+<p>В каталоге <code>mango-studio</code> выполните <code>node --test tests/flight06.mjs</code>. После сборки запустите отдельный локальный сервер с временным файлом очков. В другом терминале с тем же <code>FPV_PORT</code> выполните <code>node tests/flight06-room.mjs</code> и <code>python3 tests/flight06.py</code>. Первый сценарий проверяет сервер и смену ведущего. Второй использует Chromium, Playwright и эмуляцию HID. Реальный пульт и плата не требуются.</p>
 <p>После сборки <code>node tests/flight06-restart.mjs</code> отдельно проверяет сохранение сетки после настоящего перезапуска локального сервера на порту 17893. Порт можно переопределить переменной <code>FPV_TOURNAMENT_TEST_PORT</code>. Тест использует временный файл результатов.</p>
 </section><a href="#menu">К содержанию ↑</a><section id="p12"><h1>Mango Studio 0.6.0 Preview · Лётная школа FPV</h1>
 <h2>Первый полёт</h2>
