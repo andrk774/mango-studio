@@ -1,0 +1,19 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.go text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+Dockerfile text eol=lf
+*.png binary
+*.pdf binary
+*.docx binary
+/Mango-Studio.html linguist-generated=true -diff -whitespace
+/Mango-FPV.html linguist-generated=true -diff -whitespace
+/Mango-Lab.html linguist-generated=true -diff -whitespace
+/Guide-RU.html linguist-generated=true -diff -whitespace
+/retro/orbit.wasm binary
