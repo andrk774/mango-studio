@@ -36,9 +36,11 @@ for path, item in lock["packages"].items():
             item.get("license"),
             item.get("dev", False) or item.get("optional", False),
         )
-for path in ("mqtt/go.mod", "fpv/native/windows/go.mod"):
+for path in ("mqtt/go.mod", "fpv/native/windows/go.mod", "fpv/native/linux/go.mod"):
+    manifest = (root / path).read_text()
+    add("generic", "Go", re.search(r"^go (\S+)$", manifest, re.M).group(1), "BSD-3-Clause")
     for name, version in re.findall(
-        r"^\s*(?:require\s+)?([\w./-]+)\s+(v[\w.\-]+)", (root / path).read_text(), re.M
+        r"^\s*(?:require\s+)?([\w./-]+)\s+(v[\w.\-]+)", manifest, re.M
     ):
         lic = {
             "github.com/gorilla/websocket": "BSD-2-Clause",
@@ -49,7 +51,6 @@ for path in ("mqtt/go.mod", "fpv/native/windows/go.mod"):
         }.get(name)
         add("golang", name, version, lic)
 for name, v, lic in [
-    ("Go", "1.27.4", "BSD-3-Clause"),
     ("Arduino-ESP32", "3.0.7", "LGPL-2.1-or-later"),
     ("ESP-IDF", "5.5.3", "Apache-2.0"),
     ("PubSubClient", "2.8", "MIT"),

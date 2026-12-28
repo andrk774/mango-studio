@@ -529,6 +529,8 @@ wss.on("connection", (ws, req) => {
         p = old;
         p.ws = ws;
         p.until = 0;
+        // A successful handover retires the previous tab's session key.
+        p.token = random(16);
         event(room, p, "Переподключение");
         p.sticks = zero;
         previous.close(4001, "Resumed in another connection");

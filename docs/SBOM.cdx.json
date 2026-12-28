@@ -83,8 +83,8 @@
     {
       "type": "library",
       "name": "Go",
-      "version": "1.27.4",
-      "purl": "pkg:generic/Go@1.27.4",
+      "version": "1.27.5",
+      "purl": "pkg:generic/Go@1.27.5",
       "scope": "required",
       "licenses": [
         {
@@ -188,22 +188,8 @@
     {
       "type": "library",
       "name": "golang.org/x/sys",
-      "version": "v0.28.0",
-      "purl": "pkg:golang/golang.org/x/sys@v0.28.0",
-      "scope": "required",
-      "licenses": [
-        {
-          "license": {
-            "id": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "name": "golang.org/x/sys",
-      "version": "v0.35.0",
-      "purl": "pkg:golang/golang.org/x/sys@v0.35.0",
+      "version": "v0.44.0",
+      "purl": "pkg:golang/golang.org/x/sys@v0.44.0",
       "scope": "required",
       "licenses": [
         {

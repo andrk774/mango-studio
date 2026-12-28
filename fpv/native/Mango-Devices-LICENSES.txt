@@ -3,7 +3,7 @@ Mango Studio · Windows, Linux, Android, MangoTelemetry and MangoGate
 The game includes additional dependency notices in the HTML source.
 For the ESP32 core and ESP-IDF see docs/NOTICES.md and docs/licenses.
 
-== Go 1.27.4 ==
+== Go 1.27.5 ==
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
@@ -32,7 +32,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-== golang.org/x/sys v0.35.0 ==
+== golang.org/x/sys v0.44.0 ==
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without

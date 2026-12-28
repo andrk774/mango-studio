@@ -34,7 +34,7 @@ windows() (
 
 linux() (
   dest=$(mktemp -d "$work/launcher.XXXXXX")
-  cp "$native"/linux/main.go "$html" "$licenses" "$dest/"
+  cp "$native"/linux/{main.go,go.mod} "$html" "$licenses" "$dest/"
   cd "$dest"
   export GOOS=${1:-linux} GOARCH=${2:-amd64} CGO_ENABLED=0
   go vet main.go

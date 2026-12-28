@@ -118,7 +118,10 @@ async function testTournament() {
   b.ws.terminate();
   await a.wait("lobby", (m) => m.players.some((p) => p.away));
   const resumed = client({ type: "resume", code, token: seat.token });
-  assert.equal((await resumed.wait("lobby")).you, seat.you);
+  const current = await resumed.wait("lobby");
+  assert.equal(current.you, seat.you);
+  assert.notEqual(current.token, seat.token);
+  await client({ type: "resume", code, token: seat.token }).wait("error");
   const c = client({ type: "join", name: "C", code, password });
   await a.wait("lobby", (m) => m.players.length === 3);
   a.send({ type: "start" });
@@ -128,9 +131,12 @@ async function testTournament() {
   assert(watch.viewer && watch.players.length === 3);
   assert.equal((await spectator.wait("start")).phase, "qualification");
   resumed.ws.terminate();
-  const replacement = client({ type: "resume", code, token: seat.token });
-  assert.equal((await replacement.wait("lobby")).you, seat.you);
+  const replacement = client({ type: "resume", code, token: current.token });
+  const racing = await replacement.wait("lobby");
+  assert.equal(racing.you, seat.you);
+  assert.notEqual(racing.token, current.token);
   assert.equal((await replacement.wait("start")).phase, "qualification");
+  await client({ type: "resume", code, token: current.token }).wait("error");
   const until = async (type) => {
     await spectator.wait(
       "state",

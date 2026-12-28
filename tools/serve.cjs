@@ -17,24 +17,54 @@ const files = {
   "/icon-192.png": "image/png",
   "/icon-512.png": "image/png",
 };
+// Build tools and their subprocesses need the toolchain paths, not the
+// credentials of unrelated services that may share Studio's environment.
+function compilerEnv(source) {
+  const allowed =
+    /^(?:PATH|PATHEXT|HOME|USER|USERPROFILE|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|XDG_(?:CONFIG|CACHE|DATA)_HOME|ARDUINO_(?:CONFIG_FILE|BUILD_CACHE_PATH|DIRECTORIES_(?:DATA|DOWNLOADS|USER)))$/i;
+  return Object.fromEntries(
+    Object.entries(source).filter(([name]) => allowed.test(name)),
+  );
+}
+
+async function providerJSON(name, url, options) {
+  // Never forward a prompt, photo or custom API-key header on a redirect.
+  const r = await fetch(url, {
+    ...options,
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(45000),
+  }).catch(() => {
+    throw Error(name + " · запрос не выполнен");
+  });
+  if (!r.ok) throw Error(name + " · HTTP " + r.status);
+  // Parser errors can include a fragment of the provider's response.
+  try {
+    return await r.json();
+  } catch {
+    throw Error(name + " JSON");
+  }
+}
+
 async function localText({ text }) {
   const model = process.env.MANGO_OLLAMA_MODEL;
   if (!model || typeof text !== "string" || text.length > 16000)
     throw Error("MANGO_OLLAMA_MODEL · 16 KB");
-  const r = await fetch("http://127.0.0.1:11434/api/generate", {
-    method: "POST",
-    redirect: "error",
-    headers: { "Content-Type": "application/json" },
-    signal: AbortSignal.timeout(45000),
-    body: JSON.stringify({
-      model,
-      prompt: text,
-      stream: false,
-      options: { num_predict: 800 },
-    }),
-  });
-  if (!r.ok) throw Error("Ollama HTTP " + r.status);
-  return { advice: String((await r.json()).response || "").slice(0, 5000) };
+  const r = await providerJSON(
+    "Ollama",
+    "http://127.0.0.1:11434/api/generate",
+    {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt: text,
+        stream: false,
+        options: { num_predict: 800 },
+      }),
+    },
+  );
+  if (typeof r?.response !== "string") throw Error("Ollama JSON");
+  return { advice: r.response.slice(0, 5000) };
 }
 
 async function preflight(fqbn, code, env) {
@@ -130,7 +160,7 @@ async function compile(
     await fs.writeFile(path.join(src, name + ".ino"), code);
     let log, toolchain;
     try {
-      const { GEMINI_API_KEY, ...env } = process.env;
+      const env = compilerEnv(process.env);
       if (clean) env.ARDUINO_BUILD_CACHE_PATH = path.join(dir, "cache");
       toolchain = await preflight(fqbn, code, env);
       const res = await execFile(
@@ -215,22 +245,24 @@ async function assist({ text, photo }) {
   if (!key) throw Error("GEMINI_API_KEY · провайдер не настроен");
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
   if (!/^[a-zA-Z0-9._-]+$/.test(model)) throw Error("GEMINI_MODEL");
-  const r = await fetch(
+  const response = await providerJSON(
+    "Gemini",
     "https://generativelanguage.googleapis.com/v1beta/models/" +
       model +
       ":generateContent",
     {
-      method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      signal: AbortSignal.timeout(45000),
       body: JSON.stringify(Graph.cloudBody(text, photo)),
     },
   );
-  if (!r.ok) throw Error("Gemini · HTTP " + r.status);
-  const response = await r.json();
-  const { advice, chain } = JSON.parse(
-    response.candidates[0].content.parts[0].text,
-  );
+  let advice, chain;
+  try {
+    ({ advice, chain } = JSON.parse(
+      response.candidates[0].content.parts[0].text,
+    ));
+  } catch {
+    throw Error("Gemini JSON");
+  }
   if (typeof advice !== "string") throw Error("Gemini JSON");
   let graph = null;
   if (
@@ -327,4 +359,4 @@ async function handle(req, res) {
 }
 if (require.main === module)
   require("../dist/race.cjs").startStudio(port, handle);
-module.exports = { handle, build };
+module.exports = { handle, build, compilerEnv };

@@ -70,7 +70,7 @@ npm run build
 
 Скрипт `fpv/native/build.sh` собирает все устройства или отдельную цель в указанную папку. Все промежуточные файлы остаются во временном каталоге до конца сборки. Каждый запуск сборки APK даёт новую тестовую подпись, поэтому его контрольная сумма меняется.
 
-- Для приложений требуются Bash и Inkscape. Для Linux и Windows нужен Go 1.24 или новее. Для Windows также нужен ImageMagick 7. Проверено с Go 1.27.4. Модули и их контрольные суммы закреплены в `fpv/native/windows/go.mod` и `go.sum`. Первая сборка запрашивает модули из репозитория Go.
+- Для приложений требуются Bash и Inkscape. Для Linux и Windows нужен Go 1.27.5 или новее. Для Windows также нужен ImageMagick 7. Проверено с Go 1.27.5. Для Linux и macOS версия Go закреплена в `fpv/native/linux/go.mod`. Модули Windows и их контрольные суммы закреплены в `fpv/native/windows/go.mod` и `go.sum`. Первая сборка запрашивает модули из репозитория Go.
 - Для Android нужны JDK 21, zip, OpenSSL, Android SDK Platform 35 и Build Tools 35.0.0. Задайте `ANDROID_HOME` или укажите абсолютные пути `ANDROID_BUILD_TOOLS` к папке инструментов и `ANDROID_JAR` к файлу android.jar. Утилиты JDK должны быть доступны через PATH.
 - Для экрана нужны Python 3 с pyserial 3.5, Arduino CLI 1.3.1 с платой `esp32:esp32:esp32` из Arduino-ESP32 3.0.7 и библиотеки Adafruit SSD1306 2.5.13, Adafruit GFX Library 2.0.1 и Adafruit BusIO 1.17.4. Другие скетчи проекта собирать не требуется.
 
