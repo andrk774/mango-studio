@@ -424,6 +424,7 @@ function renderRetro() {
     ];
   }
   function loop(t) {
+    if (document.hidden) { frame = 0; time = 0; return; }
     if (!time || t - time > 180) time = t - 34;
     if (t >= time) {
       do {
@@ -440,12 +441,18 @@ function renderRetro() {
   window.addEventListener("keydown", down);
   window.addEventListener("keyup", up);
   window.addEventListener("blur", blurred);
+  const visibility = () => {
+    if (document.hidden) { cancelAnimationFrame(frame); frame = 0; time = 0; blurred(); }
+    else if (!frame) frame = requestAnimationFrame(loop);
+  };
+  document.addEventListener('visibilitychange', visibility);
   finish = () => {
     arcade.close();
     cancelAnimationFrame(frame);
     window.removeEventListener("keydown", down);
     window.removeEventListener("keyup", up);
     window.removeEventListener("blur", blurred);
+    document.removeEventListener('visibilitychange', visibility);
   };
 }
 const validProgram = (s) => typeof s === "string" && /^[FBLRW]{0,16}$/.test(s);

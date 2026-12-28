@@ -21,6 +21,21 @@ const StudioAccess = (() => {
       label,
     );
   let gl, observer;
+  async function frameSample() {
+    if (document.hidden) return {state:'not_measured',reason:'background'};
+    return new Promise(resolve => {
+      const times=[]; let frame=0, finished=false;
+      const finish=result=>{if(finished)return;finished=true;cancelAnimationFrame(frame);clearTimeout(timer);document.removeEventListener('visibilitychange',hidden);resolve(result);};
+      const hidden=()=>{if(document.hidden)finish({state:'cancelled',reason:'background'});};
+      const timer=setTimeout(()=>finish({state:'timeout',frames:times.length}),2500);
+      document.addEventListener('visibilitychange',hidden);
+      const next=t=>{times.push(t);if(times.length<31){frame=requestAnimationFrame(next);return;}
+        const ms=(times.at(-1)-times[0])/30;
+        finish({state:'measured',frames:30,meanFrameMs:Math.round(ms*100)/100,refreshFps:ms>0?Math.round(1000/ms):null,note:'Visible browser RAF sample; not GPU throughput or simulation benchmark'});
+      };
+      frame=requestAnimationFrame(next);
+    });
+  }
   function support() {
     if (Studio07.safe) gl = false;
     if (gl === undefined) {
@@ -87,7 +102,7 @@ const StudioAccess = (() => {
       qs("#rateValue").value = number(speechRate);
       save("prefs06", { ...options(), speechRate });
     };
-    bind("#diagnostic", () => {
+    bind("#diagnostic", async () => {
       const data = {
         app: "Mango Studio",
         version: "/*VERSION*/",
@@ -97,6 +112,8 @@ const StudioAccess = (() => {
         indexedDB: !!window.indexedDB,
         volatile: !!guestStore || !!memoryStore.size,
         display: innerWidth < 640 ? "compact" : "wide",
+        graphicsClaim: 'API availability only; not a device performance rating',
+        frameSample: await frameSample(),
       };
       popup(
         tr("Отчёт остаётся на устройстве", "Local report"),
@@ -210,5 +227,5 @@ const StudioAccess = (() => {
       observer.observe(main, { childList: true, subtree: true });
     }
   }
-  return { enter, date, number, unit, options, support };
+  return { enter, date, number, unit, options, support, frameSample };
 })();
