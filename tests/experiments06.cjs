@@ -190,3 +190,10 @@ fs.rmSync(dir, { recursive: true });
 console.log(
   "Experiments · CSV, calibration, BFS, manifold STL, native C → WASM frame checks OK",
 );
+const weatherImport = vm.runInNewContext(fs.readFileSync(path.join(root,"studio/experiments.js"),"utf8")+"\nweatherImport");
+const clean = weatherImport(csv,[]);
+assert.equal(weatherImport(csv,clean.rows).duplicates,1);
+assert.equal(weatherImport(csv,clean.rows,false).rows.length,1);
+const mixed=weatherImport(csv+"\ninvalid",[]);
+assert.equal(mixed.rows.length,1);
+assert.equal(mixed.bad[0].line,3);

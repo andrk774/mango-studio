@@ -258,16 +258,11 @@ function renderLibrary() {
     bind("#removeBuild" + i, () => {
       if (
         !confirm(
-          tr("Удалить сборку из библиотеки?", "Remove this saved build?"),
+          tr("Переместить сборку в корзину?", "Move this build to trash?"),
         )
       )
         return;
-      if (!Catalog.trash("fleet", m)) return;
-      save(
-        "fleet",
-        fleet.filter((_, j) => j !== i),
-      );
-      navigate("Library");
+      Catalog.trash("fleet", m, renderAgain);
     }),
   );
   bind("#keepDrone", () => {

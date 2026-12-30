@@ -14,6 +14,13 @@ with sync_playwright() as pw:
         executable_path=shutil.which("chromium"),
         args=["--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
     )
+    safe = browser.new_page(service_workers="block")
+    assert safe.goto(base + "?safe=1#Library").status == 200
+    expect(safe.locator("#emergency07")).to_be_visible()
+    assert safe.request.get(base + "index.html?safe=1").status == 200
+    assert safe.request.get(base + "sw.js?safe=1").status == 403
+    assert safe.request.get(base + "?safe=0").status == 403
+    safe.close()
     p = browser.new_page(viewport={"width": 1320, "height": 900})
     errors = []
     p.on("pageerror", lambda e: errors.append(str(e)))

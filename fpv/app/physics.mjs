@@ -42,6 +42,7 @@ export class Flight {
     this.cell = restingCell(this.battery, this.ion);
     this.sag = this.current = this.usedMah = this.watts = 0;
     this.cellVoltages = Array(c.cells).fill(this.cell);
+    this.usedWh = 0;
     this.averageCurrent = s.hoverWatts / (c.cells * this.cell);
     this.wash = this.ground = 0;
     this.brownout = 0;
@@ -261,6 +262,7 @@ export class Flight {
       this.cellVoltages[i] =
         this.cell + (spread * (2 * i + 1 - c.cells)) / c.cells;
     this.watts = this.current * (ocv - this.sag);
+    this.usedWh += (this.watts * stepSize) / 3600;
     this.averageCurrent +=
       (this.current - this.averageCurrent) * (1 - Math.exp(-stepSize / 5));
     const consumed = (this.current * stepSize) / 3.6;

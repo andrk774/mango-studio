@@ -137,15 +137,18 @@ function backupData() {
   const lab = {},
     fpv = {};
   const keys = new Set(localKeys);
-  const memoryPrefix = localKey("");
-  for (const k of memoryStore.keys())
-    if (k.startsWith(memoryPrefix + "maze-"))
-      keys.add(k.slice(memoryPrefix.length));
-  try {
-    const prefix = storageKey("lab", "");
-    for (const k of Object.keys(localStorage))
+  const prefix = storageKey("lab", "");
+  function addScores(names, prefix) {
+    for (const k of names)
       if (k.startsWith(prefix + "maze-")) keys.add(k.slice(prefix.length));
-  } catch {}
+  }
+  if (guestStore) addScores(guestStore.keys(), prefix);
+  else {
+    addScores(memoryStore.keys(), localKey(""));
+    try {
+      addScores(Object.keys(localStorage), prefix);
+    } catch {}
+  }
   for (const k of keys) lab[k] = get(k, undefined);
   for (const k of flightKeys) fpv[k] = fpvGet(k, undefined);
   return {

@@ -80,10 +80,30 @@ with sync_playwright() as pw:
     click("#tabFlow")
     p.fill("#projectName", "temporary")
     click("#pinProject")
+    js("window.guestRef = new WeakRef(guestStore)")
+    click("#usb")
+    p.wait_for_selector("#oldImages", state="attached")
     click("#tabSettings")
     assert before == js("JSON.stringify(localStorage)")
+    assert js("save('maze-1-2', 12)")
+    with p.expect_download() as d:
+        click("#exportProfile")
+    guest = json.loads(d.value.path().read_bytes())
+    with p.expect_download() as d:
+        click("#zipProfile")
+    with zipfile.ZipFile(d.value.path()) as archive:
+        packed = json.loads(archive.read("workspace.json"))
+    assert guest["lab"].get("maze-1-2") == packed["lab"].get("maze-1-2") == 12
     click("#leaveGuest")
-    assert js("get('draft').name") == "Test 6"
+    assert before == js("JSON.stringify(localStorage)")
+    assert js("get('draft').name === 'Test 6' && !get('maze-1-2')")
+    for _ in range(3):
+        p.request_gc()
+        if js("guestRef.deref() === undefined"):
+            break
+        p.wait_for_timeout(100)
+    else:
+        raise AssertionError("USB history retained the guest workspace")
     print(
         "Backup preview and sandbox restore, guest, revisions, ZIP manifest, search, favorites and trash OK"
     )

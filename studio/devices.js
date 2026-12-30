@@ -91,13 +91,15 @@ const chipMap = {
   c3: "ESP32-C3",
   c6: "ESP32-C6",
 };
-async function flash(board, data, report, romChecksum) {
+async function flash(board, data, report, romChecksum, backup) {
   const owner = profile,
     at = Date.now();
   let result = "cancel";
   try {
-    if (await flashPort(board, data, report, romChecksum))
+    if (await flashPort(board, data, report, romChecksum, backup)) {
       result = romChecksum ? "verified" : "write complete";
+      return true;
+    }
   } catch (e) {
     result = "error · " + e.message;
     throw Error(portHelp(e));
@@ -113,7 +115,7 @@ async function flash(board, data, report, romChecksum) {
     }
   }
 }
-async function flashPort(board, data, report, romChecksum) {
+async function flashPort(board, data, report, romChecksum, backup) {
   if (!navigator.serial) throw Error("Web Serial · Chrome / Edge (desktop)");
   const port = await navigator.serial.requestPort(),
     transport = new LabKit.Transport(port);
@@ -129,8 +131,11 @@ async function flashPort(board, data, report, romChecksum) {
     if (loader.chip.CHIP_NAME !== chipMap[board])
       throw Error("Chip mismatch · " + loader.chip.CHIP_NAME);
     const size = await loader.detectFlashSize();
-    if (!size || loader.flashSizeBytes(size) < data.length)
+    const capacity = size && loader.flashSizeBytes(size);
+    if (!Number.isSafeInteger(capacity) || capacity < data.length)
       throw Error("Flash " + (size || "?") + " · " + data.length + " B");
+    await FlashBench.check(loader);
+    if (backup) FlashBench.checkBackup(backup.size, capacity);
     if (
       !(await reviewPartitions(
         loader,
@@ -179,9 +184,9 @@ async function flashPort(board, data, report, romChecksum) {
     }
   }
 }
-function usbPanel(el, p, versionChange) {
+function usbPanel(el, p, versionChange, muted = new Set()) {
   const b = Graph.boards[p.board];
-  el.innerHTML = `<div class="wiring"><h2>${b.label}</h2><p>${!b.fqbn ? tr("Только экспорт .ino", "Export .ino only") : localService() ? b.fqbn : tr("Для сборки запустите node tools/serve.cjs и откройте http://127.0.0.1:8790", "For builds run node tools/serve.cjs and open http://127.0.0.1:8790")}</p><div class="wrap">${b.fqbn && localService() ? button("build", tr("Собрать", "Build"), "primary") : ""}<span id="built"></span>${button("serial", "UART · 115200")}</div><canvas width="640" height="128" id="scope" style="max-width:100%"></canvas><details class="eng"><summary>UART · ${tr("Настройки и журнал", "Settings and log")}</summary>
+  el.innerHTML = `<div class="wiring"><h2>${b.label}</h2><p>${!b.fqbn ? tr("Только экспорт .ino", "Export .ino only") : localService() ? b.fqbn : tr("Для сборки запустите node tools/serve.cjs и откройте http://127.0.0.1:8790", "For builds run node tools/serve.cjs and open http://127.0.0.1:8790")}</p><div class="wrap">${b.fqbn && localService() ? button("build", tr("Собрать", "Build"), "primary") : ""}<span id="built"></span><p>⚠ ${tr("Открытие UART на адаптере с DTR/RTS может перезапустить плату.", "Opening UART with DTR/RTS may reset the board.")}</p>${button("serial", "UART · 115200")}</div><canvas width="640" height="128" id="scope" style="max-width:100%"></canvas><details class="eng"><summary>UART · ${tr("Настройки и журнал", "Settings and log")}</summary>
     <div class="wrap"><select aria-label="Baud" id="baud">${["auto", 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map((v) => "<option>" + v + "</option>").join("")}</select>
     <input id="serialLabel" maxlength="32" placeholder="${tr("Метка экземпляра", "Device label")}" aria-label="UART ID" list="serialLabels">
     <datalist id="serialLabels">${Object.keys(engineeringData().baud ?? {})
@@ -192,11 +197,19 @@ function usbPanel(el, p, versionChange) {
       .join("")}</datalist>
     <input type="search" aria-label="Filter" id="uartFilter" placeholder="Filter">
     ${button("uartStart", "[")}${button("uartEnd", "]")}${button("uartSave", "UART.txt")}</div><p id="uartInfo"></p>
+    <label><input type="checkbox" id="uartStream"> ${tr("Записывать весь поток UART в файл при подключении. Остановите UART для сохранения.", "Stream UART to a file when connecting. Stop UART to save.")}</label>
+    <label>${tr("Запуск", "Boot")} <select id="bootSeries"><option value="">${tr("Все", "All")}</option></select></label>
     <pre id="flashLog"></pre></details>
     <label><input type="checkbox" id="reportVersion" ${p.reportVersion ? "checked" : ""}> ${tr("Печатать версию при запуске", "Print version at boot")} · ${Graph.programId(p)}</label>
+    <label>${tr("Полный дамп для проверки длины перед записью (необязательно, локально)", "Full backup to check size before writing (optional, local only)")} <input type="file" id="backupBin" accept=".bin"></label>
+    <output id="bootStatus" role="status"></output>
+    <p id="mutedWarning">${muted.size ? "⚠ " + tr("Отключены только в симуляции. При сборке включатся", "Muted in simulation only. Enabled in build") + " · #" + [...muted].join(", #") : ""}</p>
     ${FlowUSB.buttons(!!b.fqbn && localService())}
     ${button("settingsCopy", tr("До обновления", "Before update"))}
     ${button("compareCode", tr("Изменения C++", "C++ diff"))}<div id="sourceIssues"></div><pre role="status" id="log">Web Serial · Chromium Desktop</pre></div>`;
+  FlashBench.ui(qs(".wiring", el));
+  const bootStatus = qs("#bootStatus");
+  const noBoot = tr("Запуск не подтверждён", "Boot unconfirmed");
   qs("#reportVersion").onchange = (e) => versionChange(e.target.checked);
   const log = qs("#log"),
     built = qs("#built"),
@@ -283,6 +296,7 @@ function usbPanel(el, p, versionChange) {
     bind("#retryBuild", () => btn.click());
   }
   bind("#build", async () => {
+    if (muted.size && !confirm(qs("#mutedWarning").textContent)) return;
     btn.disabled = true;
     built.innerHTML = "";
     const symbols = qs("#buildSymbols")?.checked;
@@ -347,7 +361,17 @@ function usbPanel(el, p, versionChange) {
         built.inert = true;
         btn.disabled = monitor.disabled = true;
         try {
-          await flash(p.board, data, report, result.romChecksum);
+          bootStatus.textContent = "";
+          if (
+            await flash(
+              p.board,
+              data,
+              report,
+              result.romChecksum,
+              qs("#backupBin").files[0],
+            )
+          )
+            bootStatus.textContent = noBoot;
         } catch (e) {
           report(e.message);
         } finally {
@@ -406,7 +430,9 @@ function usbPanel(el, p, versionChange) {
   let entries = [],
     from = 0,
     to = Infinity,
-    index = 0;
+    index = 0,
+    boot = 0;
+  const series = qs("#bootSeries");
   const refreshBuilds = FlowUSB.init(
     p,
     () => entries.map((x) => x[1]).join("\n"),
@@ -415,14 +441,15 @@ function usbPanel(el, p, versionChange) {
   const filtered = () =>
     entries
       .filter(
-        ([i, line]) =>
+        ([i, line, session]) =>
+          (!series.value || Number(series.value) === session) &&
           i >= from &&
           i <= to &&
           line.toLowerCase().includes(filter.value.toLowerCase()),
       )
       .map(([, line]) => line)
       .join("\n");
-  filter.oninput = () => report(filtered().slice(-5000));
+  series.onchange = filter.oninput = () => report(filtered().slice(-5000));
   bind("#uartStart", () => {
     from = index;
     to = Infinity;
@@ -446,6 +473,25 @@ function usbPanel(el, p, versionChange) {
     }
   });
   watch.observe(main, { subtree: true, childList: true });
+  const saveStream = qs("#uartStream");
+  let destination;
+  saveStream.onchange = async () => {
+    destination = null;
+    if (!saveStream.checked) return;
+    saveStream.disabled = monitor.disabled = true;
+    try {
+      if (!window.showSaveFilePicker) throw Error("File System Access API");
+      destination = await window.showSaveFilePicker({
+        suggestedName: "UART.txt",
+      });
+      info.textContent = destination.name;
+    } catch (e) {
+      saveStream.checked = false;
+      report(e.message);
+    } finally {
+      saveStream.disabled = monitor.disabled = false;
+    }
+  };
   monitor.onclick = async () => {
     if (reader) {
       stop();
@@ -456,6 +502,7 @@ function usbPanel(el, p, versionChange) {
     closed = false;
     monitor.disabled = true;
     let port,
+      stream,
       release,
       opened = false,
       rate;
@@ -464,6 +511,9 @@ function usbPanel(el, p, versionChange) {
       dec = new TextDecoder();
     let partial = "";
     try {
+      const file = destination;
+      saveStream.disabled = true;
+      if (saveStream.checked && !file) throw Error("UART.txt");
       port = await navigator.serial.requestPort();
       if (closed) return;
       release = claimStudioPort(port);
@@ -487,10 +537,13 @@ function usbPanel(el, p, versionChange) {
       await port.open({ baudRate: rate });
       opened = true;
       if (closed) return;
+      if (file) stream = await file.createWritable();
+      if (closed) return;
       saveEngineering({ baud: { ...rates, [key]: rate } });
       info.textContent = "UART · " + rate;
       entries = [];
-      from = index = 0;
+      from = index = boot = 0;
+      series.length = 1;
       to = Infinity;
       serialLabel.disabled = baud.disabled = true;
       monitor.disabled = false;
@@ -499,19 +552,29 @@ function usbPanel(el, p, versionChange) {
       while (!closed) {
         const { value, done } = await reader.read();
         if (done || closed) break;
+        if (stream) await stream.write(value);
         const chunk = dec.decode(value, { stream: true });
 
         const lines = (partial + chunk).split(/\r?\n/);
         partial = lines.pop().slice(-4096);
         for (const s of lines) {
+          if (/^MANGO FLOW 2 [a-z0-9]+ /.test(s)) {
+            boot++;
+            series.add(new Option("#" + boot, String(boot)));
+            if (series.length > 2001) series.remove(1);
+            const match = s.startsWith(Graph.programId(p) + " ");
+            bootStatus.textContent = match
+              ? "✓ " +
+                tr("Версия подтверждена по UART", "UART version confirmed")
+              : noBoot;
+            info.textContent = (match ? "✓ " : "⚠ ") + s.slice(0, 90);
+            points.length = 0;
+          }
           entries.push([
             index++,
             s.slice(0, s.startsWith("MANGO SETTINGS ") ? 4096 : 500),
+            boot,
           ]);
-          if (/^MANGO FLOW 2 [a-z0-9]+ /.test(s))
-            info.textContent =
-              (s.startsWith(Graph.programId(p) + " ") ? "✓ " : "⚠ ") +
-              s.slice(0, 90);
           const m = s.match(/(?:^|=)(-?\d+(?:\.\d+)?)$/);
           if (m && Number.isFinite(+m[1])) points.push(+m[1]);
         }
@@ -519,7 +582,8 @@ function usbPanel(el, p, versionChange) {
         report(
           (
             filtered() +
-            (partial.toLowerCase().includes(filter.value.toLowerCase())
+            ((!series.value || Number(series.value) === boot) &&
+            partial.toLowerCase().includes(filter.value.toLowerCase())
               ? "\n" + partial
               : "")
           ).slice(-5000),
@@ -540,6 +604,12 @@ function usbPanel(el, p, versionChange) {
     } catch (e) {
       report(portHelp(e));
     } finally {
+      if (stream) {
+        await stream.close().catch((err) => report(err.message));
+        destination = null;
+        saveStream.checked = false;
+      }
+      saveStream.disabled = false;
       reader?.releaseLock();
       reader = null;
       if (opened) await port.close().catch(() => {});

@@ -292,7 +292,7 @@ function gallery() {
             )
             .join(
               "",
-            )}</span>${esc(name)}<small>${Graph.boards[p.board].label}</small></button>${i < entries.length ? `<button data-erase="${i}">${sym("Trash2")}</button>` : ""}</div>`,
+            )}</span>${esc(name)}<small>${Graph.boards[p.board].label}</small></button>${i < entries.length ? `<button data-erase="${i}" aria-label="${tr("В корзину", "Move to trash")}">${sym("Trash2")}</button>` : ""}</div>`,
       )
       .join("")}</div>`,
   );
@@ -306,12 +306,8 @@ function gallery() {
   all("[data-erase]").forEach(
     (b, i) =>
       (b.onclick = () => {
-        if (confirm(tr("Удалить копию?", "Delete copy?"))) {
-          if (!Catalog.trash("gallery", entries[i])) return;
-          entries.splice(i, 1);
-          save("gallery", entries);
-          gallery();
-        }
+        if (confirm(tr("Переместить в корзину?", "Move to trash?")))
+          Catalog.trash("gallery", entries[i], gallery);
       }),
   );
 }
@@ -406,6 +402,8 @@ function renderGraph(action) {
         "",
       )}</div></div><div class="desk"><div id="viewport"></div><div id="inspect"></div></div>
  <div class="rail"><strong id="status"></strong><span class="spacer"></span><small id="counts"></small>${cmd("readme", "Download", "MD")}${cmd("exportCpp", "FileCode2", ".ino", "Arduino", "primary")}</div></div>`;
+  let debounce = false,
+    branch = null;
   let cycle = [],
     sheet = 0;
   const persist = () => save("draft", { name, p });
@@ -435,6 +433,7 @@ function renderGraph(action) {
     reset();
   }
   function reset() {
+    branch = null;
     picked = new Set([...picked].filter(find));
     if (!find(selected)) selected = p.nodes[0]?.id;
     for (const id of muted) if (!find(id)) muted.delete(id);
@@ -456,8 +455,28 @@ function renderGraph(action) {
   bind("#lampLesson", lampLesson);
   bind("#measureFlow", () => measurementLab(p));
   function connect(a, b, k) {
+    const old = p.edges.find((edge) => edge[1] === b && edge[2] === k);
+    const cancelled = () =>
+      !!(
+        old &&
+        old[0] !== a &&
+        !confirm(
+          tr("Заменить источник?", "Replace source?") +
+            " #" +
+            b +
+            " IN " +
+            (k + 1) +
+            " · #" +
+            old[0] +
+            " " +
+            blockName(find(old[0]).type) +
+            " → #" +
+            a,
+        )
+      );
     try {
       Graph.connect({ ...p }, a, b, k);
+      if (cancelled()) return;
       commit(() => Graph.connect(p, a, b, k));
     } catch (e) {
       if (e.convert) {
@@ -467,6 +486,7 @@ function renderGraph(action) {
           `<section class="eng"><p>${esc(e.message)}</p>${button("convertSignal", tr("Вставить преобразование", "Insert converter"), "primary")}</section>`,
         );
         bind("#convertSignal", () => {
+          if (cancelled()) return;
           dismiss();
           commit(() => {
             // An upstream connection can reveal the mismatch through pass/median.
@@ -775,7 +795,29 @@ function renderGraph(action) {
         (b.onclick = () => {
           const source = b.dataset.add
             ? Graph.make(p.board, [b.dataset.add])
-            : saved[b.dataset.macro].p;
+            : structuredClone(saved[b.dataset.macro].p);
+          if (!b.dataset.add) {
+            for (const type of ["timer", "pulse", "hold", "ramp"]) {
+              const timers = source.nodes.filter((a) => a.type === type);
+              if (timers.length < 2) continue;
+              const answer = prompt(
+                blockName(type) +
+                  " × " +
+                  timers.length +
+                  " · ms · " +
+                  tr("пусто — оставить исходные", "empty to keep originals"),
+                "",
+              );
+              if (answer === null) return;
+              if (answer.trim() !== "")
+                timers.forEach((a) => (a.value = Number(answer)));
+            }
+            try {
+              Graph.validate(source, false);
+            } catch (e) {
+              return toast(e.message);
+            }
+          }
           dismiss();
           view = "canvas";
           commit(() => {
@@ -892,13 +934,18 @@ function renderGraph(action) {
         }
       : p;
     qs("#wires").innerHTML = E.signals(drawn, true);
-    if (sheet)
+    if (sheet || branch)
       for (const n of p.nodes)
-        qs(`#world .brick[data-id="${n.id}"]`).hidden =
-          (n.sheet ?? 1) !== sheet;
+        qs(`#world .brick[data-id="${n.id}"]`).hidden = branch
+          ? !branch.has(n.id)
+          : (n.sheet ?? 1) !== sheet;
     for (const el of all("#wires [data-wire]")) {
       const [a, b] = p.edges[+el.dataset.wire];
-      if (sheet && [a, b].some((id) => (find(id).sheet ?? 1) !== sheet)) {
+      if (
+        [a, b].some((id) =>
+          branch ? !branch.has(id) : sheet && (find(id).sheet ?? 1) !== sheet,
+        )
+      ) {
         el.style.display =
           el.nextElementSibling.style.display =
           el.nextElementSibling.nextElementSibling.style.display =
@@ -949,6 +996,37 @@ function renderGraph(action) {
     bindWires();
   }
   function bindWires() {
+    for (const el of all("[data-cut]")) {
+      el.ondragover = (e) => {
+        if (e.dataTransfer.types.includes("application/x-mango-block"))
+          e.preventDefault();
+      };
+      el.ondrop = (e) => {
+        const type = e.dataTransfer.getData("application/x-mango-block");
+        if (
+          !Object.hasOwn(Graph.def, type) ||
+          Graph.def[type][0] !== 1 ||
+          Graph.def[type][1] !== 1
+        )
+          return;
+        e.preventDefault();
+        commit(() => {
+          const [a, b, k] = p.edges[+el.dataset.cut],
+            left = find(a),
+            right = find(b);
+          const mid = Graph.node(
+            p,
+            type,
+            (left.x + right.x) / 2,
+            Math.max(left.y, right.y) + 165,
+          );
+          mid.sheet = right.sheet ?? 1;
+          Graph.connect(p, a, mid.id, 0);
+          Graph.connect(p, mid.id, b, k);
+          selected = mid.id;
+        });
+      };
+    }
     all("[data-cut]").forEach(
       (el) =>
         (el.onclick = () => commit(() => p.edges.splice(+el.dataset.cut, 1))),
@@ -1255,12 +1333,26 @@ function renderGraph(action) {
      n
        ? `<div class="wrap"><strong>#${n.id} · ${blockName(n.type)}</strong>${cmd("remove", "Trash2", "", tr("Удалить блок", "Remove block"))}</div>
    ${n.pins.map((v, i) => `<label>${n.type === "motor" ? ["STEP", "DIR"][i] : n.type === "tft" ? ["CS", "DC", "RST"][i] : "GPIO"}${choices("Pin" + i, Object.fromEntries([...new Set([v, ...Graph.options(b, n.type)])].map((k) => [k, Graph.options(b, n.type).includes(k) ? pinName(p.board, k) : "⚠ " + k + " · " + tr("замените", "replace")])), v)}</label>`).join("")}
-   ${d[4] ? `<label>${d[4]} · ${d[5]}–${d[6]}<input type="number" min="${d[5]}" max="${d[6]}" value="${n.value}" id="param"></label>` : ""}<p>${spec(n, p)}</p>`
+   ${d[4] ? `<label>${n.type === "threshold" ? Graph.validate(p, false).units.get(p.edges.find((e) => e[1] === n.id)?.[0]) || d[4] : d[4]} · ${d[5]}–${d[6]}<input type="number" min="${d[5]}" max="${d[6]}" value="${n.value}" id="param"></label>` : ""}<p>${spec(n, p)}</p>`
        : tr("Выберите блок", "Select a block")
    }
    ${n ? `<label>${tr("Заметка", "Note")}<input maxlength="120" id="nodeNote" value="${esc(n.note || "")}"></label>${["threshold", "not", "both", "either", "pass"].includes(n.type) ? button("truth", tr("Таблица CSV", "Truth CSV")) : ""}` : ""}
    ${n && studioShell ? Studio07.nodeLinks(n.note || "") : ""}
    ${n ? flowNodeFields(n, p) : ""}
+   ${(n && Graph.def[n.type][1] === 2) || branch ? button("onlyBranch", branch ? tr("Все ветви", "All branches") : tr("Только эта ветвь", "This branch")) : ""}
+   ${n && Graph.def[n.type][4] ? button("batchEdit", tr("Таблица параметров", "Edit all parameters")) : ""}
+   ${n && Graph.def[n.type][1] === 1 ? button("changeBlock", tr("Заменить блок", "Replace block")) : ""}
+   ${
+     n && Graph.def[n.type][1] !== 2
+       ? `<label draggable="true" id="insertBlock">${tr("Перетащите на провод", "Drag onto wire")} <select id="insertType">${Object.entries(
+           Graph.def,
+         )
+           .filter(([, d]) => d[0] === 1 && d[1] === 1)
+           .map(([k]) => `<option value="${k}">${blockName(k)}</option>`)
+           .join("")}</select></label>`
+       : ""
+   }
+   <label><input id="debounce" type="checkbox" ${debounce ? "checked" : ""}> ${tr("Дребезг кнопки", "Button debounce")} · 30 ms</label>
    ${n && studioShell && ["analog", "ads", "pwm", "ramp", "debug"].includes(n.type) ? Studio07.glossary() : ""}
    <div class="cap">${sym("Activity")} ${tr("Симуляция", "Simulation")}</div>
    ${p.nodes
@@ -1272,6 +1364,97 @@ function renderGraph(action) {
      .join("")}
    ${p.nodes.map((a) => (["button", "touch", "expander"].includes(a.type) ? `<button class="trial" data-test="${a.id}">${sym("Play")} #${a.id} · ${tr("Нажать", "Press")}</button>` : E.limits(p, a) && a.type !== "hour" ? `<label>#${a.id} · ${blockName(a.type)} <input type="range" data-level="${a.id}" min="${E.limits(p, a)[0]}" max="${E.limits(p, a)[1]}" value="${mem[a.id]?.level ?? mem[a.id]?.y ?? 0}"></label>` : "")).join("")}<p id="readings"></p>`;
     if (n) wireNodeFields(n, p, commit, focusNode, fit);
+    qs("#debounce").onchange = (e) => {
+      debounce = e.target.checked;
+      tick();
+    };
+    bind("#onlyBranch", () => {
+      if (!leaveSource()) return;
+      if (branch) branch = null;
+      else {
+        branch = new Set([n.id]);
+        folded.clear();
+        for (const id of branch)
+          for (const [from, to] of p.edges) if (to === id) branch.add(from);
+      }
+      view = "canvas";
+      drawBench();
+    });
+    if (qs("#insertBlock"))
+      qs("#insertBlock").ondragstart = (e) =>
+        e.dataTransfer.setData(
+          "application/x-mango-block",
+          qs("#insertType").value,
+        );
+    bind("#batchEdit", () => {
+      const rows = p.nodes.filter((a) => a.type === n.type);
+      popup(
+        blockName(n.type),
+        rows
+          .map(
+            (a, i) =>
+              `<label>#${a.id} · ${esc(a.note ?? "")} <input type="number" required data-param="${i}" min="${a.type === "hysteresis" ? a.low + 1 : d[5]}" max="${d[6]}" value="${a.value}"></label>`,
+          )
+          .join("") + button("applyBatch", tr("Применить", "Apply")),
+      );
+      bind("#applyBatch", () => {
+        const fields = all("[data-param]");
+        if (!fields.every((el) => el.reportValidity())) return;
+        dismiss();
+        commit(() =>
+          fields.forEach((el, i) => (rows[i].value = el.valueAsNumber)),
+        );
+      });
+    });
+    bind("#changeBlock", () => {
+      popup(
+        blockName(n.type),
+        `<select id="nextBlock">${Object.keys(Graph.def)
+          .filter((t) => Graph.def[t][1] === 1 && t !== n.type)
+          .map((t) => `<option value="${t}">${blockName(t)}</option>`)
+          .join(
+            "",
+          )}</select><pre id="blockPreview"></pre>${button("applyBlock", tr("Заменить", "Replace"))}`,
+      );
+      const next = qs("#nextBlock");
+      function preview() {
+        const type = next.value;
+        const keep = ([a, b, k]) => b !== n.id || k < Graph.def[type][0];
+        qs("#blockPreview").textContent = p.edges
+          .filter(([a, b]) => a === n.id || b === n.id)
+          .map(
+            (edge) =>
+              (keep(edge) ? "✓ " : "✕ ") +
+              "#" +
+              edge[0] +
+              " → #" +
+              edge[1] +
+              " IN " +
+              (edge[2] + 1),
+          )
+          .join("\n");
+        bind("#applyBlock", () => {
+          dismiss();
+          commit(() => {
+            const item = Graph.make(p.board, [type]).nodes[0];
+            for (const key of [
+              "id",
+              "x",
+              "y",
+              "group",
+              "note",
+              "signal",
+              "sheet",
+            ])
+              if (n[key] !== undefined) item[key] = n[key];
+            p.nodes[p.nodes.indexOf(n)] = item;
+            p.edges = p.edges.filter(keep);
+          });
+        });
+      }
+      next.onchange = preview;
+      preview();
+    });
     if (studioShell)
       for (const jump of all("[data-ref07]", side))
         jump.onclick = () => {
@@ -1298,9 +1481,14 @@ function renderGraph(action) {
     bind("#truth", () => download("Truth.csv", E.truth(n)));
     qs("select", side).onchange = (e) => {
       const key = e.target.value,
-        copy = E.reassign(p, key),
         board = Graph.boards[key];
       e.target.value = p.board;
+      let copy;
+      try {
+        copy = E.reassign(p, key);
+      } catch (err) {
+        return toast(err.message);
+      }
       const changes = p.nodes.flatMap((n, i) =>
         n.pins.length
           ? [
@@ -1349,13 +1537,15 @@ function renderGraph(action) {
         selected = p.nodes[0]?.id;
       }),
     );
-    all("label select", side).forEach(
-      (s, i) =>
-        (s.onchange = () =>
-          commit(() => {
-            n.pins[i] = +s.value;
-          })),
-    );
+    all("label select", side)
+      .filter((s) => !["insertType", "adsAddr"].includes(s.id))
+      .forEach(
+        (s, i) =>
+          (s.onchange = () =>
+            commit(() => {
+              n.pins[i] = +s.value;
+            })),
+      );
     if (qs("#param"))
       qs("#param").onchange = (e) =>
         commit(() => {
@@ -1372,7 +1562,7 @@ function renderGraph(action) {
   }
   function tick() {
     if (failed || !running) return;
-    Graph.run(p, mem, performance.now() - started, { muted });
+    Graph.run(p, mem, performance.now() - started, { muted, debounce });
     for (const n of p.nodes) {
       const el = qs("#value" + n.id);
       if (el) {
@@ -1428,8 +1618,13 @@ function renderGraph(action) {
       });
       const edit = qs(".editor textarea", viewport);
       function pointToBlock() {
-        const id =
-          map[edit.value.slice(0, edit.selectionStart).split("\n").length - 1];
+        const lineIndex =
+          edit.value.slice(0, edit.selectionStart).split("\n").length - 1;
+        const source = liveCode.split("\n"),
+          line = edit.value.split("\n")[lineIndex];
+        const original =
+          source[lineIndex] === line ? lineIndex : source.indexOf(line);
+        const id = map[original];
         if (find(id) && id !== selected) {
           selected = id;
           picked.clear();
@@ -1447,10 +1642,14 @@ function renderGraph(action) {
         edit.onscroll();
       }
     } else
-      usbPanel(viewport, p, (flag) =>
-        commit(() => {
-          p.reportVersion = flag;
-        }),
+      usbPanel(
+        viewport,
+        p,
+        (flag) =>
+          commit(() => {
+            p.reportVersion = flag;
+          }),
+        muted,
       );
     inspect();
     tick();
@@ -1507,10 +1706,44 @@ function spec(n, p) {
       ramp: "0 → 255 · PWM",
       pwm: "GPIO → 330 Ω → LED → GND · 0…255",
       milliseconds: "IN × K → 0…65535 ms",
-      median: tr("Последние пять шагов цикла", "Last five loop iterations"),
+      median: tr(
+        "Последние пять новых измерений",
+        "Five most recent new samples",
+      ),
+      freshAck: tr(
+        "IN 1 — сигнал. После восстановления нужен фронт IN 2.",
+        "IN 1 signal. Acknowledge with a rising edge on IN 2 after recovery.",
+      ),
+      eventState: tr(
+        "По фронту входа перейти в выбранное состояние, иначе действует таймер.",
+        "A rising edge selects the target state. Timers handle other transitions.",
+      ),
+      sampleHold: tr(
+        "IN 1 — данные, IN 2 — фронт выборки",
+        "IN 1 data, IN 2 sampling edge",
+      ),
+      frequency: tr(
+        "Число фронтов за окно, целые Гц",
+        "Rising edges per window, integer Hz",
+      ),
+      previous: tr(
+        "Выход задержан на такт. Начальное значение 0.",
+        "One tick delay. Initial value 0.",
+      ),
+      reserve: tr(
+        "IN 1 основной, IN 2 резерв. При потере обоих сигналов — 0 и ⚠.",
+        "Primary IN 1, backup IN 2. Both unavailable gives 0 and ⚠.",
+      ),
+      resetCount: tr(
+        "Сброс IN 2 приоритетнее импульса IN 1",
+        "Reset IN 2 overrides pulse IN 1",
+      ),
       encoder: "A / B · INPUT_PULLUP · −1, 0, +1",
       ds: "DS18B20 · OneWire · 4.7 kΩ → VCC · °C",
-      ads: "ADS1115 · 0x48 · 0.125 mV / LSB · 0…VDD",
+      ads:
+        "ADS1115 · 0x" +
+        (0x48 + (n.addr ?? 0)).toString(16) +
+        " · 0.125 mV / LSB · 0…VDD",
       expOut:
         "MCP23017 · 0x20 · " +
         (n.value < 8 ? "A" : "B") +
@@ -1527,7 +1760,7 @@ function spec(n, p) {
       button: "INPUT_PULLUP → GND · 30 ms",
       timer: "LOW ↔ HIGH · ms",
       analog: "0–" + (b.adcV || b.volts) + " V · 0…" + b.max,
-      dht: "DHT22 · °C ≥ 0 · 2.2 s",
+      dht: "DHT22 · −40…80 °C · 2.2 s",
       humidity: "DHT22 · % RH · 2.2 s",
       pressure: "BME280 · I²C 0x76 · hPa",
       touch: "FT6206 · I²C 0x38",
@@ -1599,6 +1832,8 @@ function wiring(place, p) {
     `<div class="circuit"><b>VCC</b><i style="background:#cc6537"></i><strong>${tr("Питание модулей по паспорту, логика", "Check module supply, logic")} ${b.volts} V</strong></div><div class="circuit"><b>GND</b><i style="background:#6b7780"></i><strong>${tr("Общий провод", "Common ground")}</strong></div>`,
   );
   wiringExtras(qs(".wiring", place), p);
+  Electronics.ui(qs(".wiring", place), b);
+  Breadboard.ui(qs(".wiring", place), p);
 }
 function sourceEditor(place, code, apply) {
   place.innerHTML = `<div class="rail">${tr("Меняйте только числа P (GPIO) и K (параметр).", "Edit numbers in P (pin) and K (parameter) only.")}${button("applyCode", tr("В блоки", "Apply"), "primary")}</div><div class="editor"><pre aria-hidden="true"></pre><textarea spellcheck="false" aria-label="Arduino"></textarea></div>`;

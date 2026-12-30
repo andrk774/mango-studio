@@ -11,6 +11,7 @@ pages = [
     ("docs/STATUS-070.md", "Пункты 301–500"),
     ("docs/engineering07.md", "Электроника 0.7"),
     ("docs/flight07.md", "Полёты 0.7"),
+    ("docs/flight-tools.md", "Разбор полёта и настройка ввода"),
     ("docs/practicum07.md", "Практикум 0.7"),
     ("docs/RELEASE-060.md", "Установка и откат"),
     ("docs/STATUS-060.md", "Статус 300 пунктов"),

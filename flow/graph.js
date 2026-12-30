@@ -123,7 +123,60 @@ const Graph = (() => {
     expOut: [1, 2, "Выход MCP23017", "MCP23017 output", "GPIO", 0, 15, 1],
     expander: [0, 0, "Вход MCP23017", "MCP23017 input", "GPIO", 0, 15, 0],
     hour: [0, 0, "Часы DS3231", "Clock DS3231"],
-    threshold: [1, 1, "Порог ≥", "Threshold ≥", "N", 0, 4095, 500],
+    eventState: [
+      1,
+      1,
+      "Автомат с событием",
+      "Event state machine",
+      "→ S",
+      0,
+      2,
+      2,
+    ],
+    freshAck: [
+      2,
+      1,
+      "Свежесть с подтверждением",
+      "Latched freshness",
+      "ms",
+      1,
+      60000,
+      5000,
+    ],
+    sampleHold: [2, 1, "Выборка и хранение", "Sample and hold"],
+    frequency: [
+      1,
+      1,
+      "Частота импульсов",
+      "Pulse frequency",
+      "ms",
+      100,
+      60000,
+      2000,
+    ],
+    reserve: [
+      2,
+      1,
+      "Резервный датчик",
+      "Fallback sensor",
+      "ms",
+      1,
+      60000,
+      5000,
+    ],
+    previous: [1, 1, "Предыдущий такт", "Previous tick"],
+    hysteresis: [1, 1, "Гистерезис", "Hysteresis", "ON ≥", -55, 65535, 500],
+    resetCount: [
+      2,
+      1,
+      "Счётчик со сбросом",
+      "Resettable counter",
+      "mod",
+      2,
+      1000,
+      10,
+    ],
+    threshold: [1, 1, "Порог ≥", "Threshold ≥", "N", -55, 4095, 500],
     not: [1, 1, "Инверсия", "Invert"],
     toggle: [1, 1, "Переключатель", "Toggle"],
     counter: [1, 1, "Счётчик", "Counter", "mod", 2, 1000, 10],
@@ -235,7 +288,8 @@ const Graph = (() => {
       pins,
       value: def[type][7] ?? 0,
     };
-    if (type === "machine")
+    if (type === "hysteresis") n.low = 400;
+    if (type === "machine" || type === "eventState")
       n.states = [
         [3000, 1],
         [1000, 2],
@@ -317,7 +371,12 @@ const Graph = (() => {
         throw Error(tag + " · PWM GPIO");
       if (t in bus) {
         if (!b.i2c) throw Error("I²C · " + b.label + " · no bus profile");
-        const address = t === "lux" && n.value ? 0x5c : bus[t];
+        const address =
+          t === "lux" && n.value
+            ? 0x5c
+            : t === "ads"
+              ? 0x48 + (n.addr ?? 0)
+              : bus[t];
         const key = ["ads", "expander", "expOut"].includes(t)
           ? address + ":" + n.value
           : address;
@@ -354,8 +413,25 @@ const Graph = (() => {
       p.edges.length > 72
     )
       throw Error("Mango Flow JSON");
-    if (p.testRun !== undefined) {
-      const { csv, out, ref, exclusive } = p.testRun ?? {};
+    if (
+      p.scenarios !== undefined &&
+      (!Array.isArray(p.scenarios) || p.scenarios.length > 16)
+    )
+      throw Error("Invalid Flow scenarios");
+    for (const entry of [
+      ...(p.scenarios ?? []),
+      ...(p.testRun === undefined ? [] : [p.testRun]),
+    ]) {
+      const { csv, out, ref, exclusive } = entry ?? {};
+      if (
+        entry !== p.testRun &&
+        (typeof entry?.name !== "string" ||
+          entry.name.length > 40 ||
+          !Array.isArray(entry.tolerance) ||
+          entry.tolerance.length !== out?.length ||
+          !entry.tolerance.every((t) => Number.isFinite(t) && t >= 0))
+      )
+        throw Error("Invalid Flow scenario");
       if (
         typeof csv !== "string" ||
         csv.length > 64000 ||
@@ -399,7 +475,15 @@ const Graph = (() => {
       let d = def[n.type];
       if (
         !ok(n.value, d[5] ?? 0, d[6] ?? 0) ||
-        (n.type === "machine" &&
+        (n.locked !== undefined && typeof n.locked !== "boolean") ||
+        (n.signal !== undefined &&
+          (typeof n.signal !== "string" || n.signal.length > 40)) ||
+        (n.addr !== undefined && !ok(n.addr, 0, 3)) ||
+        (n.rom !== undefined &&
+          (typeof n.rom !== "string" || !/^28[0-9a-f]{14}$/i.test(n.rom))) ||
+        (n.type === "hysteresis" && !ok(n.low, -56, n.value - 1)) ||
+        (n.timerFirst !== undefined && typeof n.timerFirst !== "boolean") ||
+        (["machine", "eventState"].includes(n.type) &&
           (!Array.isArray(n.states) ||
             n.states.length !== 3 ||
             n.states.some(
@@ -456,8 +540,9 @@ const Graph = (() => {
       if (done.has(id)) return;
       active.add(id);
       for (const a of links.get(id)) {
-        if (a !== null) visit(a);
-        else if (full) throw Error("Вход не подключён / open input #" + id);
+        if (a !== null) {
+          if (by.get(id).type !== "previous") visit(a);
+        } else if (full) throw Error("Вход не подключён / open input #" + id);
       }
       active.delete(id);
       done.add(id);
@@ -494,6 +579,12 @@ const Graph = (() => {
         encoder: "±",
         counter: "N",
         machine: "ID",
+        eventState: "ID",
+        previous: "N",
+        resetCount: "N",
+        frequency: "Hz",
+        reserve: u,
+        sampleHold: u,
         value: "N",
         milliseconds: "ms",
         ramp: "PWM",
@@ -524,7 +615,17 @@ const Graph = (() => {
     const { order, links } = validate(p);
     for (const n of order) {
       const m = (mem[n.id] ??= {});
+      if (n.type === "previous") {
+        m.y = options.muted?.has(n.id) ? 0 : (m.saved ?? 0);
+        m.age = m.savedAge ?? 0;
+        m.updated = true;
+        continue;
+      }
       const deps = links.get(n.id).map((i) => mem[i]);
+      m.updated = deps.length
+        ? deps.some((x) => x.updated)
+        : !m.fault && (m.produced === undefined || m.produced !== m.processed);
+      if (m.updated) m.processed = m.produced;
       // Ages saturate instead of becoming fresh again after millis() wraps.
       if (!deps.length) {
         if (!m.fault) m.age = m.delay ?? 0;
@@ -534,7 +635,8 @@ const Graph = (() => {
       m.checked = ms;
       const [a, b] = links.get(n.id).map((k) => mem[k].y);
       const v = n.value;
-      if (a && !m.prev) {
+      const rising = a && !m.prev;
+      if (rising) {
         m.on = !m.on;
         m.t = ms;
         m.active = true;
@@ -553,6 +655,59 @@ const Graph = (() => {
       }
       let special;
       switch (n.type) {
+        case "previous":
+          break;
+        case "sampleHold":
+          if (b && !m.trigger) m.saved = a;
+          m.trigger = b;
+          special = m.saved ?? 0;
+          break;
+        case "resetCount":
+          if (b) m.count = 0;
+          special = (m.count || 0) % v;
+          break;
+        case "frequency": {
+          m.epoch ??= ms;
+          const elapsed = (ms - m.epoch) >>> 0;
+          if (elapsed >= v) {
+            m.hz =
+              elapsed >= 2 * v ? 0 : Math.floor(((m.edges ?? 0) * 1000) / v);
+            m.epoch = (ms - (elapsed % v)) >>> 0;
+            m.edges = 0;
+          }
+          if (rising) m.edges = (m.edges ?? 0) + 1;
+          special = m.hz ?? 0;
+          break;
+        }
+        case "hysteresis":
+          special = a >= v ? 1 : a <= n.low ? 0 : (m.y ?? 0);
+          break;
+        case "freshAck":
+          if (deps[0].age >= v) m.latched = true;
+          else if (b && !m.trigger) m.latched = false;
+          m.trigger = b;
+          m.stale = !!m.latched;
+          special = m.stale ? (n.safe ?? 0) : +!!a;
+          break;
+        case "reserve": {
+          const chosen = deps.find((x) => x.age < v);
+          m.stale = !chosen;
+          m.age = chosen?.age ?? 65536;
+          special = chosen?.y ?? 0;
+          break;
+        }
+        case "eventState": {
+          m.state ??= 0;
+          m.since ??= ms;
+          const [wait, next] = n.states[m.state],
+            timeout = (ms - m.since) >>> 0 >= wait;
+          if (timeout || rising) {
+            m.state = rising && !(timeout && n.timerFirst) ? v : next;
+            m.since = ms;
+          }
+          special = m.state;
+          break;
+        }
         case "machine": {
           m.state ??= 0;
           m.since ??= ms;
@@ -588,9 +743,10 @@ const Graph = (() => {
           break;
         case "median": {
           m.window ??= [];
-          m.window.push(a);
+          if (deps[0].updated) m.window.push(a);
           if (m.window.length > 5) m.window.shift();
-          special = [...m.window].sort((a, b) => a - b)[m.window.length >> 1];
+          special =
+            [...m.window].sort((a, b) => a - b)[m.window.length >> 1] ?? 0;
           break;
         }
         case "ramp":
@@ -656,6 +812,12 @@ const Graph = (() => {
       }
       m.y = options.muted?.has(n.id) ? 0 : (special ?? val[n.type] ?? a);
     }
+    for (const n of order)
+      if (n.type === "previous") {
+        const input = mem[links.get(n.id)[0]];
+        mem[n.id].saved = input.y;
+        mem[n.id].savedAge = input.age;
+      }
     return mem;
   }
   // A short program revision for the opt-in UART banner. It identifies the
@@ -665,6 +827,15 @@ const Graph = (() => {
       p.board,
       p.nodes.map((n) => [n.id, n.type, n.value, n.pins]),
       p.edges,
+      ...p.nodes
+        .filter(
+          (n) =>
+            n.addr !== undefined ||
+            n.rom ||
+            n.timerFirst ||
+            n.low !== undefined,
+        )
+        .map((n) => [n.id, n.addr, n.rom, n.timerFirst, n.low]),
       ...p.nodes
         .filter(
           (n) => n.states || n.safe !== undefined || n.start !== undefined,
@@ -694,13 +865,29 @@ const Graph = (() => {
     for (const n of order)
       sources.set(
         n.id,
-        physical.has(n.type)
-          ? [n.id]
-          : [...new Set(links.get(n.id).flatMap((i) => sources.get(i)))],
+        n.type === "previous"
+          ? []
+          : physical.has(n.type)
+            ? [n.id]
+            : [...new Set(links.get(n.id).flatMap((i) => sources.get(i)))],
       );
     const monitored = new Set(
-      order.filter((n) => n.type === "fresh").flatMap((n) => sources.get(n.id)),
+      order
+        .filter((n) =>
+          ["fresh", "freshAck", "reserve", "median"].includes(n.type),
+        )
+        .flatMap((n) => sources.get(n.id)),
     );
+    const trackNew = new Set(
+      order
+        .filter((n) => n.type === "median")
+        .flatMap((n) => sources.get(n.id)),
+    );
+    const isFresh = (id, k) =>
+      sources
+        .get(id)
+        .map((j) => `seen${j} && now-sample${j}<${k}`)
+        .join(" && ") || "true";
     const includes = new Set(["Arduino.h"]),
       globals = [],
       setup = ["Serial.begin(115200);"],
@@ -758,7 +945,10 @@ const Graph = (() => {
       n.pins.forEach((v, j) => g("constexpr int " + pins[j] + " = " + v + ";"));
       if (def[t][4]) g("constexpr long " + k + " = " + n.value + ";");
       g("long " + y + " = 0;");
-      const sampled = monitored.has(i) ? `seen${i}=true; sample${i}=now;` : "";
+      const sampled = monitored.has(i)
+        ? `seen${i}=true; sample${i}=now;${trackNew.has(i) ? " newSample" + i + "=true;" : ""}`
+        : "";
+      if (trackNew.has(i)) emit(`bool newSample${i}=false;`);
       if (sampled) {
         g(`uint32_t sample${i}; bool seen${i};`);
         emit(`if(now-sample${i}>65535UL)seen${i}=false;`);
@@ -766,7 +956,9 @@ const Graph = (() => {
       if (n.start !== undefined && def[t][1] === 2) {
         g(`bool ${s}Received;`);
         const upstream = order.find((x) => x.id === links.get(i)[0]);
-        const forced = upstream.type === "fresh" ? "||stale" + upstream.id : "";
+        const forced = ["fresh", "freshAck", "reserve"].includes(upstream.type)
+          ? "||stale" + upstream.id
+          : "";
         emit(
           `if(${a}${forced})${s}Received=true; long initial${i}=${s}Received?${a}:${n.start};`,
         );
@@ -790,7 +982,42 @@ const Graph = (() => {
         emit(y + " = " + expr + ";");
         continue;
       }
-      if (t === "pwm") {
+      if (t === "previous") {
+        g(`long ${s}Saved;`);
+        emit(`${y}=${s}Saved;`);
+      } else if (t === "eventState") {
+        g(
+          `const uint32_t ${s}D[]={${n.states.map((r) => r[0])}}; const uint8_t ${s}N[]={${n.states.map((r) => r[1])}}; uint32_t ${s}T; bool ${s}Run,${s}Prev;`,
+        );
+        emit(
+          `if(!${s}Run){${s}T=now;${s}Run=true;} {bool edge=${a}&&!${s}Prev,due=now-${s}T>=${s}D[${y}]; if(edge||due){${y}=edge${n.timerFirst ? "&&!due" : ""}?${k}:${s}N[${y}];${s}T=now;} ${s}Prev=!!${a};}`,
+        );
+      } else if (t === "sampleHold" || t === "resetCount") {
+        g(`bool ${s}Prev;`);
+        if (t === "sampleHold")
+          emit(`if(${b}&&!${s}Prev)${y}=${a}; ${s}Prev=!!${b};`);
+        else
+          emit(
+            `if(${b})${y}=0;else if(${a}&&!${s}Prev)${y}=(${y}+1)%${k}; ${s}Prev=!!${a};`,
+          );
+      } else if (t === "frequency") {
+        g(`uint32_t ${s}T,${s}Edges;bool ${s}Run,${s}Prev;`);
+        emit(
+          `if(!${s}Run){${s}T=now;${s}Run=true;} {uint32_t dt=now-${s}T;if(dt>=${k}){${y}=dt>=2UL*${k}?0:${s}Edges*1000UL/${k};${s}T=now-dt%${k};${s}Edges=0;}if(${a}&&!${s}Prev)++${s}Edges;${s}Prev=!!${a};}`,
+        );
+      } else if (t === "hysteresis") {
+        emit(`if(${a}>=${k})${y}=1;else if(${a}<=${n.low})${y}=0;`);
+      } else if (t === "freshAck") {
+        g(`bool stale${i},${s}Prev;`);
+        emit(
+          `if(!(${isFresh(links.get(i)[0], k)}))stale${i}=true;else if(${b}&&!${s}Prev)stale${i}=false; ${s}Prev=!!${b}; ${y}=stale${i}?${n.safe ?? 0}:!!${a};`,
+        );
+      } else if (t === "reserve") {
+        const [first, second] = links.get(i).map((id) => isFresh(id, k));
+        emit(
+          `bool stale${i}=!(${first})&&!(${second}); ${y}=(${first})?${a}:((${second})?${b}:0);`,
+        );
+      } else if (t === "pwm") {
         add(`pinMode(${pin},OUTPUT);analogWrite(${pin},${n.start ?? 0});`);
         emit(`${y}=max(0L,min(255L,${a}));analogWrite(${pin},${y});`);
       } else if (t === "machine") {
@@ -823,7 +1050,12 @@ const Graph = (() => {
       } else if (t === "median") {
         g(`long ${s}W[5]; uint8_t ${s}N,${s}I;`);
         emit(
-          `{${s}W[${s}I]=${a}; ${s}I=(${s}I+1)%5; if(${s}N<5)++${s}N;long w[5]; for(int i=0;i<${s}N;i++){long x=${s}W[i];int j=i;while(j&&w[j-1]>x){w[j]=w[j-1];j--;}w[j]=x;} ${y}=w[${s}N/2];}`,
+          `if(${
+            sources
+              .get(i)
+              .map((id) => "newSample" + id)
+              .join(" || ") || "true"
+          }){${s}W[${s}I]=${a}; ${s}I=(${s}I+1)%5; if(${s}N<5)++${s}N;long w[5]; for(int i=0;i<${s}N;i++){long x=${s}W[i];int j=i;while(j&&w[j-1]>x){w[j]=w[j-1];j--;}w[j]=x;} ${y}=w[${s}N/2];}`,
         );
       } else if (t === "ramp") {
         g(`uint32_t ${s}T;bool ${s}On;`);
@@ -850,12 +1082,19 @@ const Graph = (() => {
         add(
           `${s}.begin(); ${s}.setWaitForConversion(false); ${s}.requestTemperatures(); ${s}T=millis();`,
         );
+        if (n.rom)
+          g(
+            `uint8_t ${s}ROM[]={${n.rom.match(/../g).map((byte) => "0x" + byte)}};`,
+          );
+        const readTemp = n.rom ? `getTempC(${s}ROM)` : `getTempCByIndex(${k})`;
         emit(
-          `if(now-${s}T>=800){float v=${s}.getTempCByIndex(${k});if(v!=DEVICE_DISCONNECTED_C){${y}=(long)v;${sampled}} ${s}.requestTemperatures(); ${s}T=millis();}`,
+          `if(now-${s}T>=800){float v=${s}.${readTemp};if(v!=DEVICE_DISCONNECTED_C){${y}=(long)v;${sampled}} ${s}.requestTemperatures(); ${s}T=millis();}`,
         );
       } else if (["lux", "ads", "hour", "expander"].includes(t)) {
         const addr =
-          t === "lux" ? "(" + k + "?0x5c:0x23)" : "0x" + bus[t].toString(16);
+          t === "lux"
+            ? "(" + k + "?0x5c:0x23)"
+            : "0x" + (bus[t] + (t === "ads" ? (n.addr ?? 0) : 0)).toString(16);
         const send = (...data) =>
           `Wire.beginTransmission(${addr}); ${data.map((v) => "Wire.write((uint8_t)(" + v + "));").join(" ")} Wire.endTransmission();`;
         const read = (count) =>
@@ -927,7 +1166,7 @@ const Graph = (() => {
             ? "readTemperature()"
             : "readHumidity()";
         emit(
-          `if(now-${s}T>=2200){${s}T=now;float f=${s}.${sample};if(isfinite(f)){${y}=max(0L,(long)f);${sampled}}}`,
+          `if(now-${s}T>=2200){${s}T=now;float f=${s}.${sample};if(isfinite(f)){${y}=${t === "dht" ? "(long)f" : "max(0L,(long)f)"};${sampled}}}`,
         );
       } else if (t === "touch") {
         includes.add("Adafruit_FT6206.h");
@@ -1011,6 +1250,11 @@ const Graph = (() => {
         );
       } else throw Error("Block " + t);
     }
+    for (const n of order)
+      if (n.type === "previous") {
+        currentId = n.id;
+        line(loop, `s${n.id}Saved=v${links.get(n.id)[0]};`);
+      }
     if (mcpOut.length)
       loop.push(
         "if(levelsMCP!=lastMCP && writeMCP(0x14,levelsMCP)) lastMCP=levelsMCP;",
@@ -1047,7 +1291,7 @@ const Graph = (() => {
   function sync(p, code) {
     const copy = structuredClone(p);
     for (const [, key, i, j, v] of code.matchAll(
-      /^constexpr (?:int|long) ([PK])(\d+)(?:_(\d+))? = (\d+);$/gm,
+      /^constexpr (?:int|long) ([PK])(\d+)(?:_(\d+))? = (-?\d+);$/gm,
     )) {
       const n = copy.nodes.find((x) => x.id === +i);
       if (!n) throw Error("Unknown block");

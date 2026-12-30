@@ -3,7 +3,7 @@
 const Engineering = ((G) => {
   const digital = ["button", "touch", "expander"];
   const ranges = {
-    dht: [0, 80],
+    dht: [-40, 80],
     humidity: [0, 100],
     pressure: [0, 1200],
     ads: [0, 32767],
@@ -76,6 +76,11 @@ const Engineering = ((G) => {
       "safe",
       "start",
       "keep",
+      "addr",
+      "rom",
+      "timerFirst",
+      "low",
+      "signal",
       "template",
     ])
       if (Object.hasOwn(a, k)) n[k] = structuredClone(a[k]);
@@ -101,6 +106,18 @@ const Engineering = ((G) => {
     const base = G.bare(key),
       copy = structuredClone(p);
     copy.board = key;
+    for (const n of copy.nodes.filter((n) => n.locked)) {
+      const allowed = G.options(G.boards[key], n.type);
+      if (
+        n.pins.some(
+          (pin) =>
+            !allowed.includes(pin) ||
+            base.nodes.some((b) => b.pins.includes(pin)),
+        )
+      )
+        throw Error("GPIO · #" + n.id + " · " + n.pins.join(", "));
+      base.nodes.push(n);
+    }
     // Reserve buses and constrained ADC pins before generic digital pins.
     const rank = (t) =>
       [
@@ -119,7 +136,8 @@ const Engineering = ((G) => {
           ? 1
           : 2;
     for (const n of [...copy.nodes].sort((a, b) => rank(a.type) - rank(b.type)))
-      n.pins = G.node(base, n.type, 0, 0).pins;
+      if (!n.locked) n.pins = G.node(base, n.type, 0, 0).pins;
+    if (copy.nodes.some((n) => n.locked)) G.plan(copy);
     return copy;
   }
   function issues(p) {
@@ -289,6 +307,9 @@ const Engineering = ((G) => {
             '" font-size="12" stroke="none" fill="' +
             w.color +
             '">' +
+            (p.nodes.find((n) => n.id === edge[0]).signal
+              ? esc(p.nodes.find((n) => n.id === edge[0]).signal) + " · "
+              : "") +
             w.unit +
             "</text>" +
             (live
@@ -527,7 +548,7 @@ const Engineering = ((G) => {
     const word = (n) => [n >> 8, n & 255];
     for (const n of p.nodes) {
       const addr = {
-        ads: 0x48,
+        ads: 0x48 + (n.addr ?? 0),
         expander: 0x20,
         expOut: 0x20,
         hour: 0x68,
@@ -559,6 +580,12 @@ const Engineering = ((G) => {
           add("W", [0]);
           add("R", word(v));
         }
+      } else if (n.type === "pressure") {
+        // Explicit synthetic 20-bit ADC fixture, not a reverse calibration
+        // of a BME280. A hardware capture must supply its own compensation.
+        const raw = Math.round((v * 0xfffff) / 1200);
+        add("W", [0xf7]);
+        if (!nack) add("R (model)", [raw >>> 12, raw >>> 4, (raw & 15) << 4]);
       } else if (n.type === "hour") {
         add("W", [2]);
         if (!nack) add("R", [Math.floor(v / 10) * 16 + (v % 10)]);
@@ -831,6 +858,7 @@ function simulationBench(p, muted, commit) {
   const csv = qs("#signalCsv"),
     status = qs("#signalStatus"),
     chart = qs("#oscillo");
+  FlowScenarios.ui(p, commit, csv, run);
   csv.value = old?.csv ?? E.stimuli(p);
   let cursor = -1;
   const first = qs("#ruleA"),
@@ -909,7 +937,8 @@ function simulationBench(p, muted, commit) {
     if (first) qs("#ruleStatus").textContent = "";
   };
   bind("#generateCsv", () => {
-    if (!all(".eng [type=number]").every((x) => x.reportValidity())) return;
+    if (!all("#modal .eng [type=number]").every((x) => x.reportValidity()))
+      return;
     const mode = qs("#scenarioType").value;
     if (mode === "rtc") {
       qs("#steps").value = 25;
@@ -1019,6 +1048,21 @@ function simulationBench(p, muted, commit) {
                 " ms"
               : "✓";
       }
+      chart.onclick = (e) => {
+        const svg = qs("svg", chart);
+        if (!svg?.contains(e.target)) return;
+        const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+          svg.getScreenCTM().inverse(),
+        );
+        const n = p.nodes[Math.floor(point.y / 43)];
+        if (!n) return;
+        const near = samples.reduce((best, row) =>
+          Math.abs(x(row.t) - point.x) < Math.abs(x(best.t) - point.x)
+            ? row
+            : best,
+        );
+        qs("#tracePoint").textContent = FlowScenarios.explain(p, near, n.id);
+      };
       chart.innerHTML =
         '<svg viewBox="0 0 500 ' +
         (p.nodes.length * 43 + 24) +
@@ -1464,7 +1508,12 @@ function wiringExtras(place, p) {
       }
       continue;
     }
-    if (n.type === "ads" && parts.has(blockName(n.type))) continue;
+    if (n.type === "ads") {
+      const name =
+        blockName(n.type) + " 0x" + (0x48 + (n.addr ?? 0)).toString(16);
+      parts.set(name, 1);
+      continue;
+    }
     add(blockName(n.type), n.type === "pixels" ? n.value : 1);
     if (n.type === "led") add("330 Ω");
     if (["ds", "humidity", "dht"].includes(n.type)) add("4.7 kΩ");

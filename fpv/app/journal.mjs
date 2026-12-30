@@ -56,12 +56,22 @@ export function keepRecent(records, result) {
       old = best.get(key);
     if (!old || r.time < old.time) best.set(key, r);
   }
-  const saved = [
-    result,
-    ...[...best.values()].filter((r) => r !== result),
-  ].slice(0, 9);
-  while (saved.length > 1 && JSON.stringify(saved).length > 2100000)
-    saved.pop();
+  // Protected records always take priority over the incoming result.
+  const pins = records.filter((r) => r.pinned === true);
+  const saved = [result, ...pins.filter((r) => r !== result)];
+  if (
+    pins.length &&
+    (saved.length > 9 || JSON.stringify(saved).length > 2100000)
+  )
+    return records;
+  for (const candidate of best.values()) {
+    if (saved.length === 9) break;
+    if (
+      !saved.includes(candidate) &&
+      JSON.stringify([...saved, candidate]).length <= 2100000
+    )
+      saved.push(candidate);
+  }
   return saved;
 }
 // Older saves may contain an incomplete replay. Skip just that entry.
@@ -104,6 +114,12 @@ export function validRecord(r) {
   if (
     !r ||
     typeof r.win !== "boolean" ||
+    (r.pinned !== undefined && typeof r.pinned !== "boolean") ||
+    (r.usedWh !== undefined && (!Number.isFinite(r.usedWh) || r.usedWh < 0)) ||
+    (r.cellDelta !== undefined &&
+      (!Array.isArray(r.cellDelta) ||
+        r.cellDelta.length !== r.frames?.length ||
+        !r.cellDelta.every((x) => Number.isFinite(x) && x >= 0))) ||
     !validCourse(r.course, r.task) ||
     !r.config ||
     typeof r.config !== "object" ||

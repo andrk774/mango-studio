@@ -33,7 +33,8 @@ with sync_playwright() as pw:
         let close=0,boot=0,limit=0,writes=0;
         LabKit.Transport.prototype.disconnect=async()=>{close++};
         Object.assign(LabKit.ESPLoader.prototype,{
-          async main(){this.chip={CHIP_NAME:board==="dev"?"ESP32":"ESP32-S3"}},
+          async main(){this.chip={CHIP_NAME:board==="dev"?"ESP32":"ESP32-S3",readEfuse:async(_,word)=>word===6&&window.protectedESP?16:0}},
+          async getSecurityInfo(){return {parsedFlags:{SECURE_BOOT_EN:false,SECURE_DOWNLOAD_ENABLE:false},flashCryptCnt:window.protectedESP?1:0}},
           async detectFlashSize(){return "4MB"},
           async readFlash(offset,size){
             if(offset!==0x8000||size!==4096)throw Error("Partition table");
@@ -49,6 +50,14 @@ with sync_playwright() as pw:
           async after(){boot++}
         });
         const log=()=>engineeringData().flashes[0];
+        window.protectedESP=true;
+        try { await flash(board,image,()=>{}); throw Error("Protection bypassed") }
+        catch(e){ if (!/Secure Boot|Flash Encryption/.test(e.message))throw e }
+        window.protectedESP=false;
+        try { await flash(board,image,()=>{},null,{size:2*1024*1024}); throw Error("Backup mismatch") }
+        catch(e){ if (!/Backup.bin/.test(e.message)) throw e }
+        if (writes || boot || close!==2) throw Error("Protection gate");
+        close=0;
         memory.set(image);
         const ask=window.confirm;
         let warning="";

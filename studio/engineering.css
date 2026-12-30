@@ -135,11 +135,25 @@
   width: 100%;
   table-layout: fixed;
 }
+#modal:has(.wireTable) {
+  --wire-padding: 24px;
+  padding-block-start: var(--wire-padding);
+  scroll-padding-block-start: 3.5rem;
+}
+.wireTable th {
+  position: sticky;
+  top: calc(-1 * var(--wire-padding));
+  z-index: 1;
+  padding: 0.45em 0;
+  background: var(--card);
+  border-bottom: 2px solid var(--teal);
+}
 .wireTable td:last-child,
 .wireTable th:last-child {
   width: 95px;
 }
 .wireTable button {
+  scroll-margin-block-start: 3rem;
   max-width: 100%;
   white-space: normal;
 }
@@ -161,4 +175,23 @@
   color: #ad5100;
   background: #ffdf76;
   border-radius: 50%;
+}
+.boardLayout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 1rem;
+}
+#bbSvg svg {
+  max-width: 420px;
+  height: auto;
+  margin: 0 auto;
+}
+#bbSvg circle {
+  cursor: crosshair;
+}
+#bbText {
+  font-family: monospace;
+}
+#bbReport {
+  max-height: 390px;
 }

@@ -1,3 +1,4 @@
+import { ratio, cellSpread } from "./flight-tools.mjs";
 import { tramCourse } from "./scene-tools.mjs";
 import { PerformanceLog } from "./recording.mjs";
 import {
@@ -146,6 +147,8 @@ let art,
   network,
   current,
   paused = false,
+  cellDelta = [],
+  wallTime = 0,
   elapsed = 0,
   view = "fpv",
   sound = false,
@@ -304,7 +307,8 @@ function init(s, play = false, net = null) {
   network = net;
   replay = play ? { speed: 1, playing: true } : null;
   ghost = !net && !play && prefs.ghost && !s.independent ? bestFor(s) : null;
-  elapsed = 0;
+  elapsed = wallTime = 0;
+  cellDelta = [0];
   paused = false;
   acc = 0;
   previous = performance.now();
@@ -486,6 +490,10 @@ function remember(result) {
     result.task !== "free" && result.win && (!old || result.time < old.time);
   const previousRecords = records;
   records = keepRecent(records, result);
+  if (!records.includes(result)) {
+    note("Снимите закрепление в журнале. Новый полёт не сохранён.");
+    return false;
+  }
   for (const old of previousRecords) {
     if (records.length >= 9 || records.includes(old)) continue;
     if (JSON.stringify([...records, old]).length <= 2100000) records.push(old);
@@ -504,6 +512,8 @@ function saveSegment() {
     perf: perf.summary(performance.now()),
     frames: tape,
     data,
+    cellDelta,
+    usedWh: flight.usedWh,
     contacts: flight.contacts,
     splits: flight.splits,
     gaps,
@@ -521,6 +531,7 @@ function finish(reason) {
   if (!tape.length || tape.at(-1)[0] < +elapsed.toFixed(5)) {
     tape.push([elapsed, ...pack(flight.pose())]);
     data.push(metrics(flight, assessment.input));
+    cellDelta.push(cellSpread(flight.cellVoltages));
   }
   if (win && session.task === "career")
     write(
@@ -549,6 +560,8 @@ function finish(reason) {
     win,
     frames: tape,
     data,
+    cellDelta,
+    usedWh: flight.usedWh,
     contacts: flight.contacts,
     gaps,
     limits,
@@ -603,11 +616,12 @@ function finish(reason) {
  ${!win ? `<div class="rack"><button id="mistake">Ошибка · ${fmt(elapsed)}</button><button data-lesson="${lessonFor(r.issue)}">Тренировать · ${lessons[lessonFor(r.issue)][0]}</button></div>` : ""}
  ${diploma ? '<button id="cert">Мой сертификат</button>' : ""}
  ${ghost ? `<p>Предыдущий рекорд · ${fmt(ghost.time)}</p>` : ""}
- <div class="rack">${win && session.lesson != null && session.lesson < 6 ? `<button class="orange" data-lesson="${session.lesson + 1}">Дальше</button>` : ""}<button class="orange" data-act="retry">Ещё раз</button><button data-record="0">Повтор</button><button data-act="exit">На главную</button></div>
+ <div class="rack">${win && session.lesson != null && session.lesson < 6 ? `<button class="orange" data-lesson="${session.lesson + 1}">Дальше</button>` : ""}<button class="orange" data-act="retry">Ещё раз</button><button id="latestReplay" ${records[0] === r ? 'data-record="0"' : ""}>Повтор</button><button data-act="exit">На главную</button></div>
  ${flight.splits.map((t, i) => `<div class="row line"><button data-rehearse="${i}">Тренировать №${i + 1}</button><b>${fmt(t)}</b></div>`).join("")}`,
     null,
     home,
   );
+  if (records[0] !== r) $("#latestReplay").onclick = () => init(r, true);
   if ($("#guess"))
     $("#guess").onclick = () => {
       const value = $("#guessAt").valueAsNumber;
@@ -691,7 +705,7 @@ function journal() {
   const restore = validRecord(interrupted) && !interrupted.win;
   panel(
     "Журнал полётов",
-    `<p>Последний полёт и лучшие заезды на этом устройстве. Выберите запись для просмотра.</p>` +
+    `<label>JSON · Mango Replay<input type="file" id="replayFile" accept=".json"></label><p>Последний полёт и лучшие заезды на этом устройстве. Выберите запись для просмотра.</p>` +
       progressChart() +
       stability(array("logbook").filter(Boolean)) +
       (restore
@@ -704,12 +718,36 @@ function journal() {
           records
             .map(
               (r, i) =>
-                `<button class="choice" data-record="${i}"><span>${icon("Play")}</span><span>${escape(r.course.name)} · ${fmt(r.time)}<small>${r === bestFor(r) ? "Рекорд" : r.win ? "Финиш" : "Сход"} · ${escape(r.config.name)} · ${modes[r.mode]} · ${new Date(r.stamp).toLocaleString("ru")}</small></span></button>${window.studioHost?.openTelemetry ? `<button data-lab-flight="${i}">Графики в лаборатории</button>` : ""}`,
+                `<button data-pin-flight="${i}" aria-pressed="${!!r.pinned}">${r.pinned ? "★" : "☆"} #${i + 1}</button><button class="choice" data-record="${i}"><span>${icon("Play")}</span><span>${escape(r.course.name)} · ${fmt(r.time)}<small>${r === bestFor(r) ? "Рекорд" : r.win ? "Финиш" : "Сход"} · ${escape(r.config.name)} · ${modes[r.mode]} · ${new Date(r.stamp).toLocaleString("ru")}</small></span></button>${window.studioHost?.openTelemetry ? `<button data-lab-flight="${i}">Графики в лаборатории</button>` : ""}`,
             )
             .join("") +
           '<div class="rack"><button id="erase">Очистить записи</button></div>'
         : "<p>Пока здесь пусто. Начните с прямой в лётной школе.</p>"),
   );
+  const picker = $("#replayFile");
+  picker.onchange = async () => {
+    const f = picker.files[0];
+    if (!f) return;
+    try {
+      if (f.size > 3000000) throw Error("3 MB");
+      const copy = JSON.parse(await f.text());
+      if (!picker.isConnected) return;
+      if (!validRecord(copy)) throw Error("Mango Replay · JSON");
+      copy.config = normalizeModel(copy.config);
+      init(copy, true);
+    } catch (e) {
+      note(e.message);
+    }
+  };
+  for (const b of all("[data-pin-flight]"))
+    b.onclick = () => {
+      const r = records[+b.dataset.pinFlight];
+      r.pinned = !r.pinned;
+      if (!write("records", records)) r.pinned = !r.pinned;
+      b.setAttribute("aria-pressed", String(r.pinned));
+      b.textContent =
+        (r.pinned ? "★" : "☆") + " #" + (+b.dataset.pinFlight + 1);
+    };
   for (const b of all("[data-lab-flight]"))
     b.onclick = () =>
       window.studioHost?.openTelemetry?.(records[+b.dataset.labFlight]);
@@ -733,6 +771,7 @@ function journal() {
           e.target.value !== "all" && exam !== (e.target.value === "exam");
         const button = $('[data-lab-flight="' + i + '"]');
         if (button) button.hidden = b.hidden;
+        all("[data-pin-flight]")[i].hidden = b.hidden;
       });
     $("#highlights").onclick = () => {
       playlist = topClips(records);
@@ -939,7 +978,12 @@ function display(p, time) {
   if (session.independent)
     $("#objective").textContent =
       "Самостоятельно · " + i + " / " + course.points.length;
-  $("#timer").textContent = fmt(time);
+  $("#timer").textContent =
+    fmt(time) +
+    (!replay && !network && wallTime > 0.5
+      ? " · " + ratio(time, wallTime).toFixed(2) + "×"
+      : "");
+  $("#steadyFrame").hidden = !prefs.steady || view !== "fpv";
   if (!network) {
     const delta =
       ghost && flight && i ? flight.splits[i - 1] - ghost.splits[i - 1] : null;
@@ -981,9 +1025,11 @@ function tick(now) {
       art.pilot(empty, "home", now / 1000, model, null, remote);
       drawn = now;
     }
+  } else if (!paused && !network && !replay && controls.pauseEdge()) {
+    pause();
   } else if (!paused) {
     if (replay) {
-      const end = replay.stop ?? session.time;
+      const end = replay.loop?.[1] ?? replay.stop ?? session.time;
       if (replay.playing) {
         const next = Math.min(end, elapsed + dt * replay.speed);
         const hit =
@@ -997,6 +1043,12 @@ function tick(now) {
           note("Касание · " + fmt(hit));
         }
       }
+      if (
+        replay.loop &&
+        replay.playing &&
+        (elapsed >= end || elapsed < replay.loop[0])
+      )
+        elapsed = replay.loop[0];
       if (elapsed >= end && replay.playing) {
         if (replay.clip && playlist.length) {
           nextClip();
@@ -1021,13 +1073,14 @@ function tick(now) {
     } else if (network) {
       network.send(phoneInput(input()));
     } else {
+      wallTime += wall;
       acc += dt;
       missedSteps(gaps, wall, flight.t, stepSize);
       const tutor = session.task === "tutor";
       const sticks =
           tutor && assessment.practice.owner === "Инструктор"
             ? input("keyboard")
-            : phoneInput(input(tutor ? "sticks" : "all")),
+            : phoneInput(input(tutor ? "sticks" : "all", dt)),
         index = flight.index;
       while (acc >= stepSize && !flight.end) {
         if (pendingInput.length) {
@@ -1045,6 +1098,7 @@ function tick(now) {
         if (Math.round(flight.t / stepSize) % 6 === 0 || flight.end) {
           tape.push([+flight.t.toFixed(5), ...pack(flight.pose())]);
           data.push(metrics(flight, sticks));
+          cellDelta.push(+cellSpread(flight.cellVoltages).toFixed(5));
           if (!flight.end && flight.t + 1e-8 >= checkpointAt) {
             checkpointAt += 2;
             saveSegment();

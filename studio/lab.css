@@ -435,6 +435,17 @@ dialog button,
 .editor textarea::selection {
   background: #4373aa77;
 }
+#trashNotice {
+  background: var(--pale);
+  padding: 10px 14px;
+  border-radius: 12px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+#trashNotice button {
+  color: var(--teal);
+  border-color: currentColor;
+}
 .shelf,
 .tiles {
   display: grid;

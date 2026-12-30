@@ -297,7 +297,9 @@ async function handle(req, res) {
   };
   if (!["127.0.0.1:" + port, "localhost:" + port].includes(host))
     return send(403, {});
-  const file = req.url === "/" ? "/index.html" : req.url;
+  const file = ["/", "/?safe=1", "/index.html?safe=1"].includes(req.url)
+    ? "/index.html"
+    : req.url;
   if (req.method === "GET" && Object.hasOwn(files, file)) {
     const data = await fs.readFile(path.join(__dirname, "../dist", file));
     // Only this server has the WebSocket endpoints. Static hosting also works.

@@ -158,31 +158,29 @@ function lampLesson() {
   p.edges = [];
   const title = instruction07("Виртуальная лампа", "Virtual lamp");
   const tasks = [
-    instruction07("Нажмите на выход кнопки.", "Select the button output."),
-    instruction07(
-      "Соедините его со входом светодиода.",
-      "Connect it to the LED input.",
-    ),
-    instruction07("Запустите проверку схемы.", "Run the circuit check."),
-    instruction07(
+    ["Нажмите на выход кнопки.", "Select the button output."],
+    ["Соедините его со входом светодиода.", "Connect it to the LED input."],
+    ["Запустите проверку схемы.", "Run the circuit check."],
+    [
       "Нажмите кнопку. Убедитесь, что светодиод загорелся.",
       "Press the button to light the LED.",
-    ),
-    instruction07(
+    ],
+    [
       "Сохраните работающую схему в проектах.",
       "Save the working circuit in Projects.",
-    ),
-    instruction07(
+    ],
+    [
       "Готово! Копия в проектах. Можно открыть схему и изменить её.",
       "Done! Saved in Projects. Open the circuit to edit it.",
-    ),
+    ],
   ];
   popup(
     title,
     `<section class="eng">
     <p>${instruction07("Этот урок работает без платы. Черновик останется на месте.", "No hardware needed. The current draft stays in place.")}</p>
     <progress id="lessonProgress" max="5" value="0"></progress>
-    <p id="lampHint" role="status"></p>
+    <div class="wrap"><p id="lampHint" role="status"></p>
+    <button type="button" id="lampRead" hidden>${instruction07("Прочитать шаг", "Read step")}</button></div>
     <div class="wrap lampCircuit">${button("lampOut", instruction07("Кнопка · выход", "Button · OUT"))}<span id="lampWire">⋯</span>${button("lampIn", instruction07("Вход · LED", "IN · LED"))}<output id="lampBulb">○</output></div>
     <div class="wrap">${button("lampRun", instruction07("Запустить", "Run"))}${button("lampPress", instruction07("Нажать", "Press"))}${button("lampSave", instruction07("Сохранить", "Save"))}${button("lampOpen", instruction07("Открыть схему", "Open circuit"))}</div></section>`,
   );
@@ -195,10 +193,72 @@ function lampLesson() {
     "lampOpen",
   ];
   const mem = { 1: { pressed: false } };
-  let stage = 0;
+  const readStep = qs("#lampRead"),
+    hint = qs("#lampHint"),
+    modal = qs("#modal"),
+    speech = window.speechSynthesis,
+    lang = tr("ru", "en");
+  let stage = 0,
+    message,
+    reading;
+  function localVoice() {
+    try {
+      return speech
+        .getVoices()
+        .find(
+          (voice) =>
+            voice.localService === true &&
+            voice.lang.toLowerCase().split(/[-_]/)[0] === lang,
+        );
+    } catch {
+      return null;
+    }
+  }
+  function stopReading() {
+    if (!reading) return;
+    reading = null;
+    speech.cancel();
+  }
+  if (speech && window.SpeechSynthesisUtterance) {
+    const available = () => (readStep.hidden = !localVoice());
+    available();
+    speech.addEventListener?.("voiceschanged", available);
+    const cleanup = () => {
+      // A close event may still be queued from the previous dialog.
+      if (modal.open && readStep.isConnected) return;
+      modal.removeEventListener("close", cleanup);
+      speech.removeEventListener?.("voiceschanged", available);
+      stopReading();
+    };
+    modal.addEventListener("close", cleanup);
+    readStep.onclick = () => {
+      const voice = localVoice();
+      if (!voice) return available();
+      stopReading();
+      try {
+        const utterance = new SpeechSynthesisUtterance(message);
+        utterance.voice = voice;
+        utterance.lang = voice.lang;
+        utterance.rate = StudioAccess.options().speechRate ?? 1;
+        utterance.onend = utterance.onerror = () => {
+          if (reading === utterance) reading = null;
+        };
+        reading = utterance;
+        speech.speak(utterance);
+      } catch {
+        reading = null;
+        readStep.hidden = true;
+      }
+    };
+  }
+  function showHint(text, prefix = "") {
+    stopReading();
+    message = tr(...text);
+    hint.textContent = prefix + instruction07(...text);
+  }
   function display() {
     qs("#lessonProgress").value = stage;
-    qs("#lampHint").textContent = stage + "/5 · " + tasks[stage];
+    showHint(tasks[stage], stage + "/5 · ");
     ids.forEach((id, i) => {
       const el = qs("#" + id);
       el.disabled = i !== stage;
@@ -225,10 +285,10 @@ function lampLesson() {
           gallery.length >= 80 ||
           !save("gallery", [{ name: title, p }, ...gallery])
         ) {
-          qs("#lampHint").textContent = tr(
+          showHint([
             "Не удалось сохранить. Проверьте место. Скачана копия JSON.",
             "Storage unavailable. Downloaded a JSON copy.",
-          );
+          ]);
           return download("VirtualLamp.json", JSON.stringify(p));
         }
       } else if (stage === 5) {
@@ -272,7 +332,7 @@ function showFlowConnections(p, connect, cut, go) {
   <label>IN<select id="wireTo">${inputs.join("")}</select></label>
   ${button("joinPorts", tr("Соединить", "Connect"), "primary")}
   <p role="status" id="connectionStatus"></p>
-  <table class="wireTable"><thead><tr><th>OUT</th><th>IN</th><th>×</th></tr></thead><tbody>${p.edges
+  <table class="wireTable"><thead><tr><th scope="col">OUT</th><th scope="col">IN</th><th scope="col">${tr("Действие", "Action")}</th></tr></thead><tbody>${p.edges
     .map(
       ([a, b, k], i) => `<tr>
   <td><button data-port="${a}">${label(a)}</button></td>
@@ -323,13 +383,29 @@ function flowNodeFields(n, p) {
   const limits = (id, label, v, lo, hi) =>
     `<label>${label}<input id="${id}" type="number" required min="${lo}" max="${hi}" value="${v}"></label>`;
   let fields = "";
-  if (n.type === "fresh")
+  if (n.pins.length)
+    fields += flag("lockPins", tr("Закрепить GPIO", "Lock pins"), n.locked);
+  if (Graph.def[n.type][1] !== 2)
+    fields += `<label>${tr("Имя сигнала", "Signal name")}<input id="signalName" maxlength="40" value="${esc(n.signal ?? "")}"></label>`;
+  if (n.type === "hysteresis")
+    fields += limits("offLevel", "OFF ≤", n.low, -56, n.value - 1);
+  if (n.type === "eventState")
+    fields += flag(
+      "timerFirst",
+      tr("Приоритет таймера", "Timer first"),
+      n.timerFirst,
+    );
+  if (n.type === "ads")
+    fields += `<label>ADDR <select id="adsAddr">${["GND", "VDD", "SDA", "SCL"].map((name, j) => `<option value="${j}" ${j === (n.addr ?? 0) ? "selected" : ""}>${name} · 0x${(0x48 + j).toString(16)}</option>`).join("")}</select></label>`;
+  if (n.type === "ds")
+    fields += `<label>ROM · 28… <input id="dsRom" maxlength="16" pattern="28[0-9a-fA-F]{14}" value="${esc(n.rom ?? "")}" placeholder="index"></label>`;
+  if (["fresh", "freshAck"].includes(n.type))
     fields += flag(
       "freshSafe",
       tr("Включать при потере сигнала", "On if stale"),
       n.safe,
     );
-  if (n.type === "machine")
+  if (["machine", "eventState"].includes(n.type))
     fields += n.states
       .map(
         ([ms, next], i) =>
@@ -389,7 +465,26 @@ function wireNodeFields(n, p, commit, go, fit) {
   field("keepValue", (v) => (n.keep = v));
   field("startValue", (v) => (n.start = v));
   field("nodeSheet", (v) => (n.sheet = v));
-  if (n.type === "machine")
+  field("offLevel", (v) => (n.low = v));
+  field("timerFirst", (v) => (n.timerFirst = v));
+  field("lockPins", (v) => (n.locked = v));
+  for (const [id, key] of [
+    ["signalName", "signal"],
+    ["dsRom", "rom"],
+    ["adsAddr", "addr"],
+  ]) {
+    const input = qs("#" + id);
+    if (input)
+      input.onchange = () => {
+        if (!input.reportValidity()) return;
+        commit(() => {
+          const value = input.value.trim();
+          if (value) n[key] = key === "addr" ? +value : value;
+          else delete n[key];
+        });
+      };
+  }
+  if (["machine", "eventState"].includes(n.type))
     n.states.forEach((r, i) => {
       field("duration" + i, (v) => (r[0] = v));
       field("nextState" + i, (v) => (r[1] = v));
@@ -410,6 +505,7 @@ function wireNodeFields(n, p, commit, go, fit) {
                 n.y + (1 + ((i - n.value + 3) % 4)) * 172,
               );
         item.value = i;
+        item.addr = n.addr ?? 0;
         item.sheet = n.sheet ?? 1;
         item.note = (name + " · AIN" + i).slice(0, 120);
       }
@@ -521,10 +617,14 @@ const FlowMeter = (() => {
     const mean = rows.reduce((s, r) => s + r[col], 0) / n;
     return { dt, values: rows.map((r) => r[col] - mean) };
   }
-  function spectrum(rows) {
+  function spectrum(rows, hann = false) {
     const { dt, values } = regular(rows, 1),
       n = values.length;
     const resolution = 1000 / (n * dt);
+    // Periodic Hann has a coherent gain of 1/2.
+    if (hann)
+      for (let j = 0; j < n; j++)
+        values[j] *= 1 - Math.cos((2 * Math.PI * j) / n);
     let peak = 0,
       amplitude = 0;
     for (let k = 1; k <= n / 2; k++) {
@@ -547,6 +647,7 @@ const FlowMeter = (() => {
     const { dt, values: a } = regular(rows, 1),
       b = regular(rows, 2).values;
     const max = Math.floor(a.length / 2);
+    const candidates = [];
     let best = -Infinity,
       samples = 0;
     for (let k = -max; k <= max; k++) {
@@ -559,6 +660,7 @@ const FlowMeter = (() => {
         bb += b[i + k] ** 2;
       }
       const score = ab / Math.sqrt(aa * bb);
+      candidates.push([k, score]);
       if (
         score > best + 1e-10 ||
         (Math.abs(score - best) < 1e-10 && Math.abs(k) < Math.abs(samples))
@@ -568,7 +670,13 @@ const FlowMeter = (() => {
       }
     }
     if (!Number.isFinite(best)) throw Error("A/B · flat");
-    return { ms: dt * samples, correlation: best };
+    return {
+      ms: dt * samples,
+      correlation: best,
+      alternatives: candidates
+        .filter(([k, r]) => k !== samples && best - r < 1e-6)
+        .map(([k]) => k * dt),
+    };
   }
   function uart(text) {
     const lines = text
@@ -700,7 +808,8 @@ function measurementLab(project, serialText = "") {
   <p>${tr("CSV с заголовком ms,A или ms,A,B. До 4096 строк. Пустой отсчёт или NaN означает пропуск.", "CSV header ms,A or ms,A,B. Up to 4096 rows. Empty or NaN samples mark gaps.")}</p>
   <input type="file" id="meterFile" accept=".csv,.txt" aria-label="CSV / UART">
   <textarea rows="5" id="meterCsv" aria-label="ms,A,B"></textarea>
-  <div class="wrap">${button("meterExample", "50 Hz")}${button("meterSpectrum", tr("Спектр", "Spectrum"))}${button("meterLag", tr("Задержка A → B", "Lag A → B"))}</div>
+  <div class="wrap">${button("meterExample", "50 Hz")}<label><input type="checkbox" id="meterHann"> Hann</label>${button("meterSpectrum", tr("Спектр", "Spectrum"))}${button("meterLag", tr("Задержка A → B", "Lag A → B"))}</div>
+  <div class="wrap">${field("Hz", "Hz", 70, 0)}${field("Rate", "fs", 100, 1)}${button("meterAlias", tr("Дискретизация", "Sample sine"))}</div>
   <div class="wrap">${field("Gap", "Δ max, ms", 1800000, 0)}${button("meterWh", "W → Wh")}</div>
   <div class="wrap">${field("Level", tr("Фронт", "Rising"), 1)}${field("Before", tr("До, мс", "Before, ms"), 10, 0)}${field("After", tr("После, мс", "After, ms"), 20, 0)}${button("meterTrigger", tr("Импульс CSV", "Pulse CSV"))}</div>
   ${button("meterSavePulse", tr("Записать импульс в опыты", "Save pulse in experiments"))}
@@ -739,6 +848,7 @@ function measurementLab(project, serialText = "") {
         output.textContent = e.message;
       }
     });
+  DataLab.ui(csv, m);
   let deviceRows = [];
   function load(raw) {
     const log = m.uart(raw);
@@ -806,8 +916,22 @@ function measurementLab(project, serialText = "") {
     ].join("\n");
     $("Unit").value = "V";
   });
+  run("Alias", () => {
+    const hz = val("Hz"),
+      fs = val("Rate");
+    csv.value = [
+      "ms,A",
+      ...Array.from(
+        { length: 500 },
+        (_, i) => (1000 * i) / fs + "," + Math.sin((2 * Math.PI * hz * i) / fs),
+      ),
+    ].join("\n");
+    $("Unit").value = "V";
+    const observed = m.spectrum(m.parse(csv.value));
+    return hz + " Hz → " + observed.peak.toFixed(3) + " Hz";
+  });
   run("Spectrum", () => {
-    const r = m.spectrum(m.parse(csv.value));
+    const r = m.spectrum(m.parse(csv.value), $("Hann").checked);
     return (
       tr("Пик", "Peak") +
       " " +
@@ -820,7 +944,14 @@ function measurementLab(project, serialText = "") {
   });
   run("Lag", () => {
     const r = m.lag(m.parse(csv.value));
-    return r.ms + " ms · r " + r.correlation.toFixed(5);
+    return (
+      r.ms +
+      " ms · r " +
+      r.correlation.toFixed(5) +
+      (r.alternatives.length
+        ? " · ⚠ " + r.alternatives.join(", ") + " ms"
+        : "")
+    );
   });
   run("Wh", () => {
     const r = m.energy(m.parse(csv.value), val("Gap"));
@@ -992,7 +1123,7 @@ function nodeLibrary(node, project, commit, fit) {
       node
         ? `<p>#${node.id} · ${blockName(node.type)} ${current ? esc(current.name) + " v" + node.template[1] + " → v" + current.version : ""}</p>
     <div class="wrap"><input id="nodeTemplateName" maxlength="48" aria-label="Template" value="${esc(current?.name ?? node.note ?? blockName(node.type))}">${button("saveTemplate", tr("Новая версия", "Save version"))}
-    ${current ? button("syncTemplate", tr("Обновить только этот блок", "Update this block only")) : ""}</div>`
+    ${current ? button("syncTemplate", tr("Обновить только этот блок", "Update this block only")) + button("syncAllTemplates", tr("Сравнить все экземпляры", "Compare all instances")) : ""}</div>`
         : ""
     }
     <p>${tr("При обновлении переносятся параметры. Номера GPIO и провода остаются прежними.", "Updates copy parameters, preserving pins and wires.")}</p>
@@ -1020,19 +1151,62 @@ function nodeLibrary(node, project, commit, fit) {
       })
     ) {
       dismiss();
-      commit(() => (node.template = [entry.id, entry.version, 0]));
+      commit(
+        () => (node.template = [entry.id, entry.version, node.value + 56]),
+      );
     }
   });
   function apply(item, target) {
     const source = item.graph.nodes[0];
     if (target.type !== source.type) throw Error("Type mismatch");
-    for (const key of ["value", "states", "safe", "start", "keep"]) {
+    for (const key of [
+      "value",
+      "states",
+      "safe",
+      "start",
+      "keep",
+      "addr",
+      "rom",
+      "low",
+      "timerFirst",
+    ]) {
       if (Object.hasOwn(source, key))
         target[key] = structuredClone(source[key]);
       else delete target[key];
     }
-    target.template = [item.id, item.version, 0];
+    target.template = [item.id, item.version, target.value + 56];
   }
+  bind("#syncAllTemplates", () => {
+    const peers = project.nodes.filter((n) => n.template?.[0] === current.id);
+    const changes = peers.map((n) => {
+      const next = structuredClone(n);
+      apply(current, next);
+      const params = ({ id, x, y, pins, template, note, signal, ...rest }) =>
+        JSON.stringify(rest);
+      return (
+        (n.template[2] && n.template[2] !== n.value + 56 ? "⚠ " : "") +
+        "#" +
+        n.id +
+        " · " +
+        params(n) +
+        " → " +
+        params(next)
+      );
+    });
+    if (
+      !confirm(
+        changes.join("\n") +
+          "\n" +
+          tr(
+            "Обновить все? ⚠ — изменено локально",
+            "Update all? ⚠ locally edited value",
+          ),
+      )
+    )
+      return;
+    dismiss();
+    commit(() => peers.forEach((n) => apply(current, n)));
+  });
   bind("#syncTemplate", () => {
     dismiss();
     commit(() => apply(current, node));
@@ -1058,8 +1232,10 @@ function nodeLibrary(node, project, commit, fit) {
 
 const FlowUSB = (() => {
   // Volatile per-workspace images are excluded from backups and web storage.
-  const workspaces = new Map();
+  const profiles = new Map(),
+    guests = new WeakMap();
   function builds(project) {
+    const workspaces = guestStore ? guests : profiles;
     const key = guestStore ?? profile;
     if (!workspaces.has(key)) workspaces.set(key, new Map());
     const boards = workspaces.get(key);

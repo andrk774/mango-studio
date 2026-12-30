@@ -1,3 +1,9 @@
+import {
+  frameIndex,
+  stepFrame,
+  withoutVoice,
+  deltaConditions,
+} from "./flight-tools.mjs";
 import { reportTrace, limited, subtitles } from "./recording.mjs";
 import { Vector3, CatmullRomCurve3 } from "three";
 import { start, clamp, fmt, lessons, sample } from "./course.mjs";
@@ -231,7 +237,7 @@ export function progressChart() {
   );
 }
 export function timeline(r, t, other) {
-  const i = Math.min(r.frames.length - 1, Math.max(0, Math.round(t * 20)));
+  const i = frameIndex(r.frames, t);
   const values = r.data?.[i]?.slice(0, 4);
   const txt = r.marks?.find((m) => m.at <= t && m.at > t - 1.4);
   const mask = r.limits?.find(([a, b]) => a <= t && t < b)?.[2];
@@ -305,10 +311,23 @@ export function replayTools(r, replay, t, records, jump) {
     ${r.score ? "<p>" + escape(r.score) + "</p>" : ""}
     ${r.issue ? `<p class="alert">${escape(r.issue)} · ${fmt(r.time)}</p><button data-lesson="${lessonFor(r.issue)}">Отработать · ${lessons[lessonFor(r.issue)][0]}</button>` : ""}
     ${report(r)}
+    ${
+      r.cellDelta?.length
+        ? `<h3>Δ max–min · V</h3>${graph(
+            r.cellDelta.map((v) => [v]),
+            [0],
+            frameIndex(r.frames, t),
+          )}`
+        : ""
+    }
+    <div class="rack"><button id="framePrev">◀ 1</button><button id="frameNext">1 ▶</button><button id="quietReplay">JSON · без голоса</button></div>
+    <pre id="sourceFrame" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     <label>Остановки при касании<input id="contactStop" type="checkbox" ${replay.contacts ? "checked" : ""}></label>
     ${candidates.length ? `<label>Синхронно от первых ворот<select id="second"><option value="-1">Без соперника</option>${candidates.map((v, i) => `<option value="${i}" ${v === replay.other ? "selected" : ""}>${fmt(v.time)} · ${escape(v.config.name)}</option>`).join("")}</select></label>` : ""}
+    <pre id="conditions" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     <label>С начала, с<input type="number" id="fromSec" min="0" step="0.05" value="${t.toFixed(2)}"></label>
     <label>До, с<input type="number" id="toSec" max="${r.time}" step="0.05" value="${r.time}"></label>
+    <div class="rack"><button id="loopRange">↻ A → B</button><button id="clearLoop">↻ ×</button></div>
     <div class="rack"><button id="clip">Фрагмент WebM</button><button id="csv">Телеметрия CSV</button><button id="vtt">Субтитры WebVTT</button></div>
     <h3>Пометки инструктора</h3>
     <div class="rack"><input id="tagTitle" maxlength="100" placeholder="Что повторить"><button id="bookmark">Закладка</button><button id="voice">Голос · 6 с</button></div>
@@ -322,9 +341,62 @@ export function replayTools(r, replay, t, records, jump) {
     done,
   );
   $("#reviewBack").onclick = done;
+  const currentSample = () => {
+    const j = frameIndex(r.frames, t);
+    $("#sourceFrame").textContent =
+      "#" +
+      (j + 1) +
+      " · " +
+      r.frames[j][0] +
+      " s\n" +
+      r.frames[j].slice(1).join(" · ") +
+      "\n" +
+      (r.data?.[j]?.join(" · ") ?? "");
+  };
+  currentSample();
+  for (const [id, step] of [
+    ["#framePrev", -1],
+    ["#frameNext", 1],
+  ])
+    $(id).onclick = () => {
+      t = r.frames[stepFrame(r.frames, t, step)][0];
+      $("#fromSec").value = t;
+      jump(t, false);
+      currentSample();
+    };
+  $("#quietReplay").onclick = () =>
+    download("Mango-Replay.json", JSON.stringify(withoutVoice(r)));
+  $("#clearLoop").onclick = () => {
+    delete replay.loop;
+    done();
+  };
+  if (replay.loop) {
+    $("#fromSec").value = replay.loop[0];
+    $("#toSec").value = replay.loop[1];
+  }
+  $("#loopRange").onclick = () => {
+    const a = $("#fromSec").valueAsNumber,
+      b = $("#toSec").valueAsNumber;
+    if (!(a >= 0 && a < b && b <= r.time))
+      return ($("#recState").textContent = "0 ≤ A < B ≤ " + r.time);
+    replay.loop = [a, b];
+    delete replay.stop;
+    replay.clip = false;
+    replay.contacts = false;
+    close();
+    jump(a, true);
+  };
   $("#contactStop").onchange = (e) => (replay.contacts = e.target.checked);
-  if ($("#second"))
-    $("#second").onchange = (e) => (replay.other = candidates[+e.target.value]);
+  if ($("#second")) {
+    const select = $("#second");
+    select.onchange = () => {
+      replay.other = candidates[+select.value];
+      $("#conditions").textContent = replay.other
+        ? deltaConditions(r, replay.other).join("\n") || "✓"
+        : "";
+    };
+    select.onchange();
+  }
   $("#csv").onclick = () => download("Mango-flight.csv", csv(r));
   $("#vtt").onclick = () => {
     try {
@@ -342,6 +414,7 @@ export function replayTools(r, replay, t, records, jump) {
     if (!(a >= 0 && a < b && b <= r.time))
       return ($("#recState").textContent =
         "Проверьте начало и конец фрагмента.");
+    delete replay.loop;
     replay.stop = b;
     replay.contacts = false;
     close();

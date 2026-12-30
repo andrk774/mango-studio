@@ -50,7 +50,12 @@ for marker, value in [
         cat(
             "studio/workbench.js",
             "studio/engineering.js",
+            "studio/scenarios.js",
+            "studio/measurements.js",
             "studio/engineering07.js",
+            "studio/flashBench.js",
+            "studio/breadboard.js",
+            "studio/electronics.js",
             "studio/devices.js",
             "studio/extras.js",
             "studio/retro.js",

@@ -37,11 +37,127 @@ const Catalog = (() => {
           ),
       );
   }
-  function trash(key, doc) {
-    return save(
-      "bin",
-      [{ key, doc, at: Date.now() }, ...get("bin", [])].slice(0, 50),
+  let storageNotice;
+  function report(
+    message = tr(
+      "Ошибка хранения. Не удалось сохранить изменения.",
+      "Storage error. Could not save changes.",
+    ),
+  ) {
+    const modal = qs("#modal[open]");
+    if (!modal) {
+      toast(message);
+      storageNotice = qs("#toast").firstChild;
+      return;
+    }
+    let alert = qs("#catalogError", modal);
+    if (!alert) {
+      alert = document.createElement("p");
+      alert.id = "catalogError";
+      alert.setAttribute("role", "alert");
+      qs("#dialogHeading", modal).after(alert);
+    }
+    alert.textContent = message;
+    alert.scrollIntoView({ block: "nearest" });
+  }
+
+  // Write the destination first. The editor's normal save() intentionally
+  // retains failed writes in memory, which would hide a failed move or pin.
+  function commit(changes) {
+    const written = [];
+    try {
+      for (const [name, value] of Object.entries(changes)) {
+        const key = storageKey("lab", name),
+          data = JSON.stringify(value);
+        if (guestStore) {
+          guestStore.set(key, data);
+          continue;
+        }
+        const old = localStorage.getItem(key);
+        localStorage.setItem(key, data);
+        written.push([key, old]);
+        if (localStorage.getItem(key) !== data) throw Error("storage");
+      }
+    } catch {
+      try {
+        for (const [key, old] of written.reverse()) {
+          if (old === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, old);
+        }
+      } catch {
+        return report(
+          tr(
+            "Ошибка восстановления. Проверьте корзину и сохраните копию профиля.",
+            "Rollback failed. Check Trash and back up your workspace.",
+          ),
+        );
+      }
+      return report();
+    }
+    if (!guestStore)
+      for (const name of Object.keys(changes))
+        memoryStore.delete(localKey(name));
+    if (storageNotice?.isConnected) qs("#toast").hidden = true;
+    storageNotice = null;
+    return true;
+  }
+  const listFor = (key) => read(localKey(key), [], null);
+  function restore(record, index = 0) {
+    const { key, doc } = record;
+    if (key !== "gallery" && key !== "fleet") return report();
+    const bin = listFor("bin"),
+      values = listFor(key);
+    if (!Array.isArray(bin) || !Array.isArray(values)) return report();
+    const i = bin.findIndex(
+      (r) => JSON.stringify(r) === JSON.stringify(record),
     );
+    if (i < 0)
+      return report(
+        tr("Документа уже нет в корзине", "Already removed from Trash"),
+      );
+    if (values.length >= (key === "gallery" ? 80 : 40))
+      return report(tr("Нет места", "Full"));
+    values.splice(index, 0, doc);
+    bin.splice(i, 1);
+    return commit({ [key]: values, bin });
+  }
+  function trash(key, doc, redraw) {
+    const bin = listFor("bin"),
+      values = listFor(key);
+    if (!Array.isArray(bin) || !Array.isArray(values)) return report();
+    // A different tab may have added an entry, and invalid rows are hidden.
+    // Locate the rendered document while preserving the original stored data.
+    const target = JSON.stringify(doc);
+    const i = values.findIndex(
+      (raw) =>
+        raw &&
+        JSON.stringify(
+          key === "gallery" ? readFlowProject(raw) : savedBuild(raw),
+        ) === target,
+    );
+    if (i < 0)
+      return report(
+        tr(
+          "Список изменился. Обновите страницу.",
+          "List changed. Reload the page.",
+        ),
+      );
+    const record = { key, doc: values.splice(i, 1)[0], at: Date.now() };
+    if (!commit({ bin: [record, ...bin].slice(0, 50), [key]: values })) return;
+    redraw();
+    qs("#trashNotice")?.remove();
+    const anchor =
+      qs("#modal[open] .shelf") ?? qs("main .docGrid, main .hub .columns");
+    anchor.insertAdjacentHTML(
+      "beforebegin",
+      `<div class="wrap" id="trashNotice"><span role="status" id="trashResult">${tr("В корзине", "Moved to Trash")} · <b>${esc(doc.alias ?? doc.name)}</b></span>
+      <button aria-describedby="trashResult">${tr("Вернуть", "Restore")}</button></div>`,
+    );
+    const undo = qs("#trashNotice button");
+    undo.onclick = () => {
+      if (restore(record, i)) redraw();
+    };
+    undo.focus();
   }
   // The physics preset is identified by name. A library title must not change it.
   function savedBuild(value) {
@@ -84,7 +200,11 @@ const Catalog = (() => {
       custom: tr("Трасса", "Course"),
       cases: tr("Корпус", "Enclosure"),
     })[k];
-  const pinned = () => state().pins ?? [];
+  function showPin(pin, on) {
+    const label = on ? tr("Открепить", "Unpin") : tr("Закрепить", "Pin");
+    pin.setAttribute("aria-pressed", String(on));
+    pin.innerHTML = `<span aria-hidden="true">${on ? "★" : "☆"}</span>${label}`;
+  }
   function log(v) {
     const history = state().history ?? [];
     patch({
@@ -207,15 +327,7 @@ const Catalog = (() => {
     all("[data-restore-doc]").forEach(
       (b, i) =>
         (b.onclick = () => {
-          const { key, doc } = list[i],
-            values = get(key, []);
-          if (values.length >= (key === "gallery" ? 80 : 40))
-            return toast(tr("Нет места", "Full"));
-          if (!save(key, [doc, ...values])) return;
-          save(
-            "bin",
-            list.filter((_, j) => j !== i),
-          );
+          if (!restore(list[i])) return;
           dismiss();
           refresh();
         }),
@@ -223,8 +335,19 @@ const Catalog = (() => {
   }
   function refresh() {
     const term = qs("#docSearch")?.value;
+    const filters = all("#docType, #docBoard, #docDate").map((el) => [
+      el.id,
+      el.value,
+    ]);
     renderAgain();
     manage(term);
+    for (const [id, value] of filters) {
+      const field = qs("#" + id);
+      field.value = value;
+      if (value && !field.value && id === "docBoard")
+        field.add(new Option(value, value, true, true));
+    }
+    qs("#docSearch").oninput();
   }
   function manage(term = "") {
     const docs = entries(),
@@ -241,8 +364,8 @@ const Catalog = (() => {
       ) +
       `<div class="cardBox vForm">
  <div class="wrap"><input id="docSearch" type="search" value="${esc(term)}" placeholder="${tr("Поиск, тег, папка", "Search, tag, folder")}">
- <select id="docType" aria-label="Type"><option value="">${tr("Все типы", "All types")}</option>${["gallery", "custom", "fleet", "cases"].map((k) => `<option value="${k}">${type(k)}</option>`).join("")}</select>
- <select id="docBoard" aria-label="Board"><option value="">${tr("Все платы", "All boards")}</option>${opts.map((o) => `<option>${esc(o)}</option>`).join("")}</select>
+ <select id="docType" aria-label="${tr("Тип", "Type")}"><option value="">${tr("Все типы", "All types")}</option>${["gallery", "custom", "fleet", "cases"].map((k) => `<option value="${k}">${type(k)}</option>`).join("")}</select>
+ <select id="docBoard" aria-label="${tr("Плата", "Board")}"><option value="">${tr("Все платы", "All boards")}</option>${opts.map((o) => `<option>${esc(o)}</option>`).join("")}</select>
  <label>${tr("С", "Since")} <input id="docDate" type="date"></label>${button("saveQuery", tr("Запомнить поиск", "Save search"))}</div>
  <div class="wrap">${queries.map((q, i) => `<button data-query="${i}">${esc(q)}</button>`).join("")}</div>
  <div class="wrap">${button("compareDocs", tr("Сравнить два", "Compare two"))}${button("createCourse", tr("Курс из выбранных", "Course from selection"))}${button("inventory", tr("Мои детали", "My parts"))}</div></div>
@@ -252,8 +375,8 @@ const Catalog = (() => {
        v,
        i,
      ) => `<article data-doc="${i}" class="cardBox">${card(v)}<div class="wrap">
- <input aria-label="${esc(v.name)}" type="checkbox" data-compare><button data-launch>↗</button><button data-pin aria-label="Favorite">${pinned().includes(v.uuid) ? "★" : "☆"}</button><button data-meta>${tr("Правка", "Edit")}</button>
- ${["gallery", "fleet"].includes(v.key) ? `<button data-trash aria-label="Trash">${sym("Trash2")}</button>` : ""}</div></article>`,
+ <input aria-label="${esc(v.name)}" type="checkbox" data-compare><button data-launch aria-label="${tr("Открыть", "Open")}">${sym("ArrowUpRight")}</button><button data-pin="${v.uuid}"></button><button data-meta>${tr("Правка", "Edit")}</button>
+ ${["gallery", "fleet"].includes(v.key) ? `<button data-trash aria-label="${tr("В корзину", "Move to trash")}">${sym("Trash2")}</button>` : ""}</div></article>`,
    )
    .join("")}</div>`;
     const q = qs("#docSearch");
@@ -304,25 +427,29 @@ const Catalog = (() => {
       const v = docs[i];
       qs("[data-launch]", el).onclick = () => open(v);
       qs("[data-meta]", el).onclick = () => edit(v);
-      qs("[data-pin]", el).onclick = (e) => {
-        const a = pinned(),
+      const pin = qs("[data-pin]", el);
+      showPin(pin, Array.isArray(d.pins) && d.pins.includes(v.uuid));
+      pin.onclick = () => {
+        const desk = read(localKey("desk"), {}, null);
+        if (
+          !desk ||
+          typeof desk !== "object" ||
+          Array.isArray(desk) ||
+          !Array.isArray(desk.pins ?? [])
+        )
+          return report();
+        const a = desk.pins ?? [],
           on = !a.includes(v.uuid);
-        patch({ pins: on ? [...a, v.uuid] : a.filter((x) => x !== v.uuid) });
-        e.currentTarget.textContent = on ? "★" : "☆";
+        desk.pins = on ? [...a, v.uuid] : a.filter((x) => x !== v.uuid);
+        if (commit({ desk }))
+          for (const copy of all(`[data-pin="${v.uuid}"]`, hub))
+            showPin(copy, on);
       };
       const remove = qs("[data-trash]", el);
       if (remove)
         remove.onclick = () => {
-          if (
-            confirm(tr("Переместить в корзину?", "Move to trash?")) &&
-            trash(v.key, v.doc)
-          ) {
-            save(
-              v.key,
-              v.list.filter((_, j) => j !== v.i),
-            );
-            refresh();
-          }
+          if (confirm(tr("Переместить в корзину?", "Move to trash?")))
+            trash(v.key, v.doc, refresh);
         };
     });
     const selected = () =>

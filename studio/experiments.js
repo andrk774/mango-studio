@@ -56,6 +56,38 @@ function parseReadings(text) {
     return row;
   });
 }
+function weatherImport(source, existing, skip = true) {
+  const [header, ...lines] = source.trim().split(/\r?\n/);
+  if (
+    ![weatherHeader, "UTC,C,RH,hPa"].includes(header) ||
+    !lines.length ||
+    lines.length > 1000
+  )
+    throw Error(weatherHeader + " · 1…1000");
+  const key = (r) => JSON.stringify([Date.parse(r[0]), ...r.slice(1, 5), r[6]]);
+  const seen = new Set(existing.map(key)),
+    rows = [],
+    bad = [];
+  let duplicates = 0;
+  lines.forEach((line, j) => {
+    try {
+      const [row] = parseReadings(header + "\n" + line);
+      const current = key(row);
+      if (skip && seen.has(current)) duplicates++;
+      else {
+        rows.push(row);
+        seen.add(current);
+      }
+    } catch (error) {
+      bad.push({
+        line: j + 2,
+        raw: line,
+        reason: error.message.replace("CSV #2", "CSV #" + (j + 2)),
+      });
+    }
+  });
+  return { rows, bad, duplicates };
+}
 function dewPoint(c, rh) {
   const g = Math.log(rh / 100) + (17.62 * c) / (243.12 + c);
   return rh > 0 ? (243.12 * g) / (17.62 - g) : NaN;
@@ -105,6 +137,8 @@ function weatherStation() {
     `
   <details><summary>${tr("Измерения и анализ", "Measurements and analysis")}</summary>
   <label>CSV · UTC ±hh:mm / Z <input id="csv06" type="file" accept=".csv"></label><small>${weatherHeader} · manual / simulation / instrument</small>
+  <label><input id="skipWeather" type="checkbox" checked> ${tr("Пропускать повторы по каналу, источнику, времени и значениям", "Skip duplicate readings by channel, source, time and values")}</label>
+  <output id="importWeather"></output>${button("weatherBad", "Rejected.json")}${button("weatherGood", "Accepted.csv")}
   <div class="dual"><label>${tr("От №", "First #")}<input id="first06" type="number" value="1" min="1"></label><label>${tr("До №", "Last #")}<input id="last06" type="number" min="1"></label>
   <label>${tr("Разрыв, с", "Gap, s")}<input id="gap06" type="number" min="1" value="60"></label><label>${tr("Свести A/B", "Align A/B")}<input id="sync06" placeholder="${tr("Метка", "Event")}"></label></div>
   <canvas width="440" height="260" id="series06"></canvas><output id="stats06"></output>
@@ -116,6 +150,7 @@ function weatherStation() {
   <details><summary>${tr("Серия измерений", "Timed series")}</summary>
   <select aria-label="Series" id="feed06"><option value="sim">${tr("Симуляция", "Simulation")}</option><option value="usb">USB · UART 115200</option></select>
   <small>${tr("С прибора читаем последнюю новую строку C,RH,hPa за интервал. Без отправки команд.", "Read the latest new C,RH,hPa line per interval. No commands sent.")}</small>
+  <p>UART · C,RH,hPa[,seq] <output id="seqLoss"></output></p>
   <label>Δt, s <input type="number" min="1" max="3600" value="2" id="period06"></label>${button("start06", "▶")}<output id="seriesCount"></output></details>
   <details><summary>${tr("Калибровка АЦП", "ADC calibration")}</summary>
   <label>ADC → °C <input id="adc06" type="number" value="2048"></label>
@@ -281,11 +316,31 @@ function weatherStation() {
       [weatherHeader, ...rows.map((r) => r.join(","))].join("\n"),
     ),
   );
+  let imported = { rows: [], bad: [] };
+  bind("#weatherBad", () =>
+    download("Rejected.json", JSON.stringify(imported.bad, null, 2)),
+  );
+  bind("#weatherGood", () =>
+    download(
+      "Accepted.csv",
+      [weatherHeader, ...imported.rows.map((r) => r.join(","))].join("\n"),
+    ),
+  );
   qs("#csv06").onchange = async (e) => {
     try {
       const f = e.target.files[0];
       if (!f || f.size > 150000) throw Error("CSV ≤ 150 kB");
-      append(parseReadings(await f.text()));
+      const text = await f.text();
+      if (!place.isConnected) return;
+      imported = weatherImport(text, rows, qs("#skipWeather").checked);
+      qs("#importWeather").textContent =
+        "✓ " +
+        imported.rows.length +
+        " · ✕ " +
+        imported.bad.length +
+        " · = " +
+        imported.duplicates;
+      if (imported.rows.length) append(imported.rows);
     } catch (err) {
       toast(err.message);
     }
@@ -318,6 +373,8 @@ function weatherStation() {
     start.textContent = "■";
     period.disabled = feed.disabled = true;
     let count = 0,
+      lost = 0,
+      sequence,
       latest,
       missed = 0;
     const tick = () => {
@@ -365,7 +422,10 @@ function weatherStation() {
         if (partial.length > 256) partial = "invalid";
         for (const line of lines) {
           const fields = line.trim().split(",");
-          if (fields.length !== 3 || fields.some((v) => !v.trim())) continue;
+          if (![3, 4].includes(fields.length) || fields.some((v) => !v.trim()))
+            continue;
+          const seq = fields.length === 4 ? Number(fields.pop()) : null;
+          if (seq !== null && (!Number.isSafeInteger(seq) || seq < 0)) continue;
           const row = [
             new Date().toISOString(),
             ...fields.map(Number),
@@ -373,7 +433,16 @@ function weatherStation() {
             qs("#tag06").value,
             qs("#channel06").value,
           ];
-          if (validWeatherRow(row)) latest = row;
+          if (validWeatherRow(row)) {
+            if (seq !== null) {
+              if (sequence !== undefined && seq > sequence)
+                lost += seq - sequence - 1;
+              sequence = seq;
+              qs("#seqLoss").textContent =
+                "#" + seq + " · " + tr("Потеряно ", "Lost ") + lost;
+            }
+            latest = row;
+          }
         }
       }
     } catch (err) {

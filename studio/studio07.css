@@ -168,6 +168,19 @@
     background: var(--pale);
     color: var(--teal);
   }
+  #dock07 :is(a, button):active {
+    box-shadow: inset 0 0 0 3px var(--teal);
+    background: var(--chip);
+  }
+  #dock07 :is(a, button):focus-visible {
+    outline: 3px solid var(--ink) !important;
+    outline-offset: -6px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #dock07 :is(a, button) {
+      transform: none;
+    }
+  }
   .studio:has(#dock07) {
     padding-bottom: calc(100px + env(safe-area-inset-bottom));
   }

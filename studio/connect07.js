@@ -181,6 +181,44 @@ const Connect07 = (() => {
           ["Заряд", "%"],
         ],
       );
+      if (r.data?.length === r.frames.length) {
+        const power = r.frames.map(([t], i) => [
+          t,
+          r.data[i][4],
+          r.data[i][5],
+          r.data[i][4] * r.data[i][5],
+        ]);
+        const wh = power.reduce(
+          (sum, [t, , , watts], i) =>
+            i
+              ? sum + ((t - power[i - 1][0]) * (watts + power[i - 1][3])) / 7200
+              : 0,
+          0,
+        );
+        const panel = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = tr(
+          "Энергия · интеграл U × I",
+          "Energy · integral of U × I",
+        );
+        const save = document.createElement("button");
+        save.textContent = "CSV · V, A, W";
+        save.onclick = () =>
+          download(
+            "energy.csv",
+            "s,V,A,W\n" + power.map((row) => row.join(",")).join("\n"),
+          );
+        panel.append(summary, save, " ∫ P dt ≈ " + wh.toFixed(5) + " Wh");
+        if (Number.isFinite(r.usedWh))
+          panel.append(
+            " · FPV " +
+              r.usedWh.toFixed(5) +
+              " Wh · Δ " +
+              (wh - r.usedWh).toFixed(5) +
+              " Wh",
+          );
+        qs("#plots07").append(panel);
+      }
     };
     if (action === "flight" && records.length) {
       pick.value = "0";

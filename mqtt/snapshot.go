@@ -35,17 +35,19 @@ func snapshot(config, dest string, restoring bool) error {
 	if json.Unmarshal(data, &cfg) != nil || cfg.validate() != nil {
 		return errors.New("invalid backup config")
 	}
-	expected := map[string]string{}
 	if restoring {
+		var expected map[string]string
 		raw, err := os.ReadFile(filepath.Join(base, "checks.json"))
 		if err != nil || json.Unmarshal(raw, &expected) != nil {
 			return errors.New("backup manifest unavailable")
 		}
-		for _, file := range []string{"mango.json", "mango.db"} {
-			actual, err := digest(filepath.Join(base, file))
-			if err != nil || expected[file] != actual {
-				return errors.New("backup checksum mismatch")
-			}
+		// Verify the exact bytes selected by -config and written below.
+		if expected["mango.json"] != fmt.Sprintf("%x", sha256.Sum256(data)) {
+			return errors.New("backup checksum mismatch")
+		}
+		actual, err := digest(filepath.Join(base, "mango.db"))
+		if err != nil || expected["mango.db"] != actual {
+			return errors.New("backup checksum mismatch")
 		}
 	}
 	store, err := db.Open(filepath.Join(base, "mango.db"), 0600, &db.Options{Timeout: time.Second, ReadOnly: true})

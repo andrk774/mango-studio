@@ -147,13 +147,14 @@ function renderFlow() {
       "Соедините блоки, проверьте логику и скачайте скетч для платы.",
       button("open", "Открыть", "", "Open") +
         button("save", "Проект", "", "Save") +
-        button("compile", "Скачать .ino", "accent", "Code"),
+        button("toFlow","→ Flow") + button("compile", "Скачать .ino", "accent", "Code"),
     ) +
     `<div class="grid"><section class="sheet"><div class="tools"><div class="tabs">${button("scheme", "Схема", pane === "scheme" ? "active" : "")}${button("code", "Код", pane === "code" ? "active" : "")}</div>
  ${choices("Плата", Object.fromEntries(Object.entries(Flow.boards).map(([k, v]) => [k, v.label])), project.board)}</div>
  <div id="work"></div><div class="row between bottom"><span id="valid"></span><button class="quiet" id="reset">Сбросить симуляцию</button></div></section>
  <aside><section class="info board"><div class="row between"><h2>Моя плата</h2><span class="chip">3,3 В</span></div>${boardArt(project.board === "s3")}<b>${Flow.boards[project.board].label}</b><p>Условное изображение платы. Номера контактов указаны в таблице.</p></section>
  <section class="info"><h2>Подключение</h2><div id="pins"></div><button id="guide" class="full">Как прошить плату</button></section></aside></div>`;
+  bind("#toFlow",()=>{try{openProject(Graph.migrate(project),"Quick")}catch(e){toast(e.message)}});
   qs("#guide").onclick = () =>
     popup(
       "Из браузера на плату",
@@ -344,7 +345,8 @@ function renderRetro() {
     `<div class="grid"><div class="screen"><div class="badges"><strong id="score"></strong><span id="life"></span></div>
  <canvas id="orbit" width="160" height="120" aria-label="Солнечный рейс"></canvas><div class="buttons"><button id="left" aria-label="Влево">←</button><button class="accent" id="play">Старт</button><button id="right" aria-label="Вправо">→</button></div></div>
  <aside><section class="info"><h2>Правила полёта</h2><p>Ведите корабль под фрукты стрелками. Чем больше соберёте подряд, тем выше бонус. Пропустили манго — серия сброшена.</p><p>Пробел ставит игру на паузу или начинает новый рейс после проигрыша.</p></section>
- <section class="info"><h2>ESP32-P4 Nano</h2><p>Экран ST7789 · 320 × 240</p><div class="pair">Влево / вправо<b>23 / 32</b></div><div class="pair">Старт и пауза<b>46</b></div><p class="hint">Кнопки замыкаются на GND. Игра и устройство используют одно ядро на C.</p></section></aside></div>`;
+ <section class="info"><h2>ESP32-P4 Nano</h2><label>Ревизия чипа <input id="p4revision" maxlength="5" placeholder="3.1" size="5"></label><p id="p4images" role="status"></p><p>Экран ST7789 · 320 × 240</p><div class="pair">Влево / вправо<b>23 / 32</b></div><div class="pair">Старт и пауза<b>46</b></div><p class="hint">Кнопки замыкаются на GND. Игра и устройство используют одно ядро на C.</p></section></aside></div>`;
+  FlashBench.retro();
   const makeGame = () =>
     new WebAssembly.Instance(
       new WebAssembly.Module(

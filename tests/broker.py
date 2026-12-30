@@ -161,14 +161,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (restore / "mango.json").read_bytes() == cfgpath.read_bytes()
         (root / "mango.db").rename(root / ("before-" + restore.name + ".db"))
         (restore / "mango.db").rename(root / "mango.db")
-        (snap / "mango.json").write_text(cfgpath.read_text() + " ")
-        assert (
-            subprocess.run(
-                [exe, "-restore", "invalid", "-config", str(snap / "mango.json")],
+        # A valid JSON variant must fail even beside an intact mango.json.
+        for name in ("alternate.json", "mango.json"):
+            config = snap / name
+            config.write_text(cfgpath.read_text() + " ")
+            result = subprocess.run(
+                [exe, "-restore", "invalid", "-config", str(config)],
                 cwd=root,
                 stderr=subprocess.DEVNULL,
-            ).returncode
-            != 0
-        )
+            )
+            assert result.returncode != 0 and not (root / "invalid").exists(), name
         run(True)
         print("Automatic snapshot + restored database + reject damaged copy OK")

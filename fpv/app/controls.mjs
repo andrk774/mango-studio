@@ -1,3 +1,4 @@
+import { profileKey, selectPad, slot, rampKey } from "./flight-tools.mjs";
 import { controlKnots, shapeStick } from "./training.mjs";
 import { axes, stick, clamp } from "./course.mjs";
 import {
@@ -53,6 +54,11 @@ const defaults = {
   expo: 0,
   sensitivity: 100,
   device: "",
+  steady: false,
+  ramp: 0,
+  pauseButton: -1,
+  padIndex: null,
+  labels: {},
   profiles: {},
 };
 function validMapping(channels) {
@@ -127,6 +133,7 @@ function preferences(raw) {
     "rumble",
     "gyro",
     "device",
+    "steady",
   ])
     if (typeof raw[key] === typeof defaults[key]) result[key] = raw[key];
   if (typeof raw.mode === "string" && Object.hasOwn(modes, raw.mode))
@@ -135,6 +142,22 @@ function preferences(raw) {
   try {
     result.knots = controlKnots(raw.knots);
   } catch {}
+  if (Number.isInteger(raw.padIndex) && raw.padIndex >= 0)
+    result.padIndex = raw.padIndex;
+  if (Number.isInteger(raw.ramp) && raw.ramp >= 0 && raw.ramp <= 3000)
+    result.ramp = raw.ramp;
+  if (
+    Number.isInteger(raw.pauseButton) &&
+    raw.pauseButton >= 0 &&
+    raw.pauseButton <= 127
+  )
+    result.pauseButton = raw.pauseButton;
+  result.labels = Object.fromEntries(
+    Object.entries(raw.labels ?? {}).filter(
+      ([key, v]) =>
+        key.startsWith("[") && typeof v === "string" && v.length <= 32,
+    ),
+  );
   result.profiles = {};
   for (const [key, c] of Object.entries(raw.profiles ?? {})) {
     if (key.startsWith("id:") && validMapping(c?.channels))
@@ -155,13 +178,10 @@ function pads() {
     return [];
   }
 }
-const getPad = (id = prefs.device) => {
-  const list = pads();
-  return list.find((p) => p.id === id) ?? list[0];
-};
-function profile(pad) {
+const getPad = () => selectPad(pads(), prefs.device, prefs.padIndex);
+function profile(pad, label = pad && prefs.labels[slot(pad)]) {
   if (!pad) return prefs;
-  const saved = prefs.profiles["id:" + pad.id];
+  const saved = prefs.profiles[profileKey(pad.id, label)];
   if (saved) return saved;
   // Continue using pre-profile calibration until the first device is saved.
   if (!prefs.device && prefs.layout) return prefs;
@@ -259,9 +279,22 @@ function arrange() {
 }
 window.addEventListener("resize", arrange);
 arrange();
-let usedPad = "";
+let usedPad = "",
+  pauseDown = false;
+const travel = [0, 0, 0, 0];
+export function pauseEdge() {
+  const held = !!(
+    prefs.pad &&
+    prefs.pauseButton >= 0 &&
+    getPad()?.buttons?.[prefs.pauseButton]?.pressed
+  );
+  const edge = held && !pauseDown;
+  pauseDown = held;
+  return edge;
+}
 export function beginControl() {
-  usedPad = prefs.pad ? getPad()?.id || "" : "";
+  usedPad = prefs.pad ? prefs.device || getPad()?.id || "" : "";
+  pauseEdge();
   arrange();
 }
 export function neutralIssue() {
@@ -284,6 +317,7 @@ export function neutralIssue() {
 }
 export function reset() {
   keys.clear();
+  travel.fill(0);
   fingers.fill(0);
   for (const el of sticks) {
     el.pid = null;
@@ -383,7 +417,7 @@ export function bind(cmd, onChange) {
       cmd("lost", "Отключён пульт " + (usedPad || e.gamepad?.id || ""));
   });
 }
-export function input(source = "all") {
+export function input(source = "all", dt = 0) {
   const k = (p, n) => Number(keys.has(p)) - Number(keys.has(n));
   const pad = prefs.pad && getPad(),
     config = profile(pad);
@@ -398,6 +432,10 @@ export function input(source = "all") {
     k("ArrowRight", "ArrowLeft"),
     k("ArrowUp", "ArrowDown"),
   ].map((v, i) => {
+    if (dt > 0 && prefs.ramp && source === "all") {
+      travel[i] = rampKey(travel[i], v, dt, prefs.ramp);
+      if (v) return travel[i];
+    }
     const analog = fingers[i] || motion?.[i - 2] || physical[i];
     const value =
       source === "keyboard" ? v : source === "sticks" ? analog : v || analog;
@@ -465,7 +503,9 @@ function wizard(raw) {
 }
 
 export function settings() {
-  let device = prefs.device,
+  let device = prefs.device
+      ? slot({ id: prefs.device, index: prefs.padIndex })
+      : "",
     active,
     automatic,
     manual = false,
@@ -505,6 +545,8 @@ export function settings() {
     <label>Порывы ветра<select id="wind"><option value="0">Штиль</option><option value="0.65">Слабые</option><option value="1.7">Сильные</option></select></label>
     ${switcher("ghost", "Показывать лучший полёт")}${switcher("coach", "Голосовой инструктор", read("coach", false))}
     ${switcher("touch", "Стики на экране")}${switcher("gyro", "Наклон телефона · крен и тангаж")}
+    ${switcher("steady", "Опорная рамка FPV")}
+    <label>Клавиши · разгон, мс<input id="keyRamp" type="number" min="0" max="3000" value="${prefs.ramp}" required></label>
     ${switcher("grid", "Сетка кадра и горизонт FPV")}${switcher("noHints", "Самостоятельно · скрыть подсказки")}
     <details class="study"><summary>Положение экранных стиков</summary>
     <p>Перетаскивайте круги. Для изменения размера тяните нижний край круга вверх или вниз.</p>
@@ -525,6 +567,13 @@ export function settings() {
       <small id="poll"></small><p id="drift" class="alert"></p><small>Пики отклонений до и после мёртвой зоны, последние 30 опросов. Отпустите стики для проверки шума.</small>
       <div id="noise">${names.map((name, i) => `<div>${name}<meter min="0" max="1" id="raw${i}"></meter><meter min="0" max="1" id="clean${i}"></meter></div>`).join("")}</div>
       <label id="deviceRow">Профиль<select id="device"></select></label>
+      <label>Метка пульта<input id="padLabel" list="padLabels" maxlength="32"></label><datalist id="padLabels"></datalist>
+      <label>Пауза · кнопка<select id="pauseButton"></select></label>
+      <details class="study"><summary>Диагностика осей</summary>
+      <label>Канал<select id="measureAxis">${names.map((name, j) => `<option value="${j}">${name}</option>`).join("")}</select></label>
+      <p id="axisStages"></p><p id="crossTalk"></p>
+      <canvas id="stickTrace" width="224" height="224" style="background:#112b39;max-width:100%"></canvas>
+      <button id="clearTrace">Сбросить след</button></details>
       <label>Раскладка<select id="layout">${Object.entries(layouts)
         .map(([k, v]) => `<option value="${k}">${v}</option>`)
         .join("")}</select></label>
@@ -699,9 +748,53 @@ export function settings() {
       };
     }
   }
-  function load(pad) {
-    active = pad?.id || "";
-    const settings = profile(pad);
+  const chosenPad = () => pads().find((p) => slot(p) === active);
+  let peaks = [0, 0, 0, 0];
+  const trace = $("#stickTrace").getContext("2d");
+  function clearTrace() {
+    peaks.fill(0);
+    trace.clearRect(0, 0, 224, 224);
+    trace.beginPath();
+    trace.strokeStyle = "#a7d1d4";
+    trace.arc(112, 112, 104, 0, Math.PI * 2);
+    trace.stroke();
+    trace.fillStyle = "#7ceac7";
+  }
+  $("#measureAxis").onchange = $("#clearTrace").onclick = clearTrace;
+  $("#padLabel").onchange = (e) => {
+    const pad = chosenPad(),
+      label = e.target.value.trim();
+    if (pad && prefs.profiles[profileKey(pad.id, label)]) load(pad, label);
+  };
+  function load(pad, label = pad ? (prefs.labels[slot(pad)] ?? "") : "") {
+    clearTrace();
+    active = pad ? slot(pad) : "";
+    $("#padLabel").value = label;
+    $("#padLabels").replaceChildren(
+      ...Object.keys(prefs.profiles).flatMap((k) => {
+        try {
+          const parts = JSON.parse(k.slice(3));
+          if (
+            Array.isArray(parts) &&
+            parts[0] === pad?.id &&
+            typeof parts[1] === "string"
+          )
+            return [new Option(parts[1])];
+        } catch {}
+        return [];
+      }),
+    );
+    const pause = $("#pauseButton");
+    pause.replaceChildren(
+      new Option("—", "-1"),
+      ...Array.from(
+        { length: pad?.buttons?.length ?? 0 },
+        (_, i) => new Option("B" + i, i),
+      ),
+    );
+    pause.value =
+      prefs.pauseButton < (pad?.buttons?.length ?? 0) ? prefs.pauseButton : -1;
+    const settings = profile(pad, label);
     cfg = structuredClone(settings.channels);
     $("#layout").value = settings.layout ?? "custom";
     samples = [];
@@ -715,19 +808,33 @@ export function settings() {
   }
   function refresh() {
     const available = pads();
-    const key = JSON.stringify(available.map((p) => p.id));
-    const pad = available.find((p) => p.id === device) || available[0];
+    const key = JSON.stringify(available.map(slot));
+    const pad = device
+      ? available.find((p) => slot(p) === device)
+      : available[0];
+    if (pad && !device) device = slot(pad);
     if (key !== listKey) {
       listKey = key;
       $("#deviceRow").hidden = available.length === 0;
-      $("#device").innerHTML = available
-        .map((p) => `<option>${escape(p.id)}</option>`)
-        .join("");
+      $("#device").replaceChildren(
+        ...(!pad ? [new Option("—", "")] : []),
+        ...available.map(
+          (p) =>
+            new Option(
+              p.id +
+                " #" +
+                (p.index ?? 0) +
+                " · " +
+                (prefs.labels[slot(p)] ?? ""),
+              slot(p),
+            ),
+        ),
+      );
       $("#pad").textContent = pad
-        ? "Профиль сохраняется по имени устройства."
+        ? "Дайте одинаковым пультам разные метки. После переподключения проверьте номер слота."
         : "Включите USB Joystick или нажмите кнопку геймпада. Нужны четыре оси Gamepad API.";
     }
-    if (active !== (pad?.id || "")) load(pad);
+    if (active !== (pad ? slot(pad) : "")) load(pad);
     $("#device").value = active;
     if (gyro.checked) {
       const data = tilt();
@@ -780,6 +887,24 @@ export function settings() {
     lastPoll = now;
     let drifting = false;
     const dead = config.dead / 100;
+    const measured = +$("#measureAxis").value,
+      base = measured < 2 ? 0 : 2;
+    trace.fillRect(
+      111 + 104 * clamp(raw[base], -1, 1),
+      111 - 104 * clamp(raw[base + 1], -1, 1),
+      3,
+      3,
+    );
+    if (Math.abs(raw[measured]) > 0.3)
+      raw.forEach(
+        (value, j) => (peaks[j] = Math.max(peaks[j], Math.abs(value))),
+      );
+    $("#crossTalk").textContent = peaks
+      .map((v, j) =>
+        j === measured ? "" : names[j] + " " + (v * 100).toFixed(1) + "%",
+      )
+      .filter(Boolean)
+      .join(" · ");
     axes(pad.axes, cfg, dead).forEach((v, i) => {
       const values = samples.map((s) => s.raw[i]),
         peak = Math.max(...values.map(Math.abs));
@@ -801,6 +926,17 @@ export function settings() {
           );
         } catch {}
       $("#ch" + i).value = Math.round(output * 100) + "%";
+      if (i === measured) {
+        const [axis, flip, mid] = cfg[i];
+        $("#axisStages").textContent = [
+          "RAW " + (pad.axes[axis] ?? 0).toFixed(3),
+          "Δ " + ((pad.axes[axis] ?? 0) - mid).toFixed(3),
+          "± " + (raw[i] * (flip ? -1 : 1)).toFixed(3),
+          "DZ " +
+            Math.max(0, (Math.abs(raw[i]) - dead) / (1 - dead)).toFixed(3),
+          "OUT " + output.toFixed(3),
+        ].join(" → ");
+      }
     });
     $("#drift").textContent =
       drifting && !automatic && !manual
@@ -815,11 +951,11 @@ export function settings() {
     stopWizard();
     if (e.target.value === "custom") return;
     cfg = layout(e.target.value);
-    updateRows(getPad(device));
+    updateRows(chosenPad());
   };
   $("#wizard").onclick = () => {
     if (automatic) return stopWizard("Калибровка отменена.");
-    const pad = getPad(device);
+    const pad = chosenPad();
     if (!pad) return stopWizard("Пульт не обнаружен");
     manual = false;
     automatic = wizard(pad.axes);
@@ -827,7 +963,7 @@ export function settings() {
     refresh();
   };
   $("#center").onclick = () => {
-    const pad = getPad(device);
+    const pad = chosenPad();
     if (!pad) return stopWizard("Пульт не обнаружен");
     stopWizard("Теперь пройдите весь диапазон четырёх осей.");
     for (const ch of cfg) ch[2] = ch[3] = ch[4] = pad.axes[ch[0]] ?? 0;
@@ -835,13 +971,30 @@ export function settings() {
   };
   $("#vibrate").onclick = async () => {
     const output = $("#vibrateState");
-    output.textContent = (await vibrate(getPad(device)))
+    output.textContent = (await vibrate(chosenPad()))
       ? "Импульс отправлен."
       : "Вибрация недоступна на этом устройстве.";
   };
   $("#save").onclick = () => {
     const use = $("#padOn").checked,
-      pad = getPad(device);
+      pad = chosenPad();
+    if (!$("#keyRamp").reportValidity()) return;
+    if (use && !pad && prefs.device)
+      return ($("#issue").textContent = "Выберите подключённый пульт.");
+    const label = $("#padLabel").value.trim();
+    if (
+      use &&
+      pad &&
+      pads().filter((p) => p.id === pad.id).length > 1 &&
+      (!label ||
+        pads().some(
+          (p) =>
+            p.id === pad.id &&
+            slot(p) !== slot(pad) &&
+            prefs.labels[slot(p)] === label,
+        ))
+    )
+      return ($("#issue").textContent = "Нужны разные метки пультов.");
     if (use && automatic)
       return ($("#issue").textContent =
         "Завершите мастер или отмените калибровку.");
@@ -869,13 +1022,18 @@ export function settings() {
       };
       if (pad) {
         prefs.device = pad.id;
-        prefs.profiles["id:" + pad.id] = profile;
+        prefs.padIndex = pad.index ?? 0;
+        prefs.labels[slot(pad)] = label;
+        prefs.profiles[profileKey(pad.id, label)] = profile;
       }
       Object.assign(prefs, profile);
     }
     Object.assign(prefs, {
       ...tuning(),
       mode: $("#mode").value,
+      ramp: $("#keyRamp").valueAsNumber,
+      steady: $("#steady").checked,
+      pauseButton: +$("#pauseButton").value,
       wind: +$("#wind").value,
       touch: $("#touch").checked,
       joys: moved ? joys : null,
