@@ -6244,9 +6244,14 @@ const Flow = (() => {
     return true;
   }
   function update(r, m, now) {
+    if(r.source==="timer"){
+      const tick = now >>> 0;
+      m.phase=((m.phase??0)+((tick-(m.timerLast??0))>>>0))%(2*r.value);
+      m.timerLast=tick;
+    }
     const raw =
       r.source === "timer"
-        ? Math.floor(now / r.value) % 2 === 1
+        ? m.phase >= r.value
         : r.source === "button"
           ? !!m.pressed
           : m.level >= r.value;
@@ -6275,7 +6280,13 @@ const Flow = (() => {
         );
       } else if (r.source === "analog")
         lines.push("    bool input = analogRead(" + r.input + ") >= " + r.value + ";");
-      else lines.push("    bool input = (now / " + r.value + "UL) % 2;");
+      else lines.push(
+        "    static uint32_t phase = 0, last = 0;",
+        "    constexpr uint32_t halfPeriod = " + r.value + "UL;",
+        "    phase = (phase + (now - last) % (2 * halfPeriod)) % (2 * halfPeriod);",
+        "    last = now;",
+        "    bool input = phase >= halfPeriod;",
+      );
       if (r.op === "toggle")
         lines.push(
           "    static bool prev = false, latch = false;",
@@ -6969,6 +6980,13 @@ const Graph = (() => {
       }
       let special;
       switch (n.type) {
+        case "timer":
+          // millis() wraps every 2^32 ms, which is rarely a whole period.
+          m.phase =
+            ((m.phase ?? 0) + ((ms - (m.timerLast ?? 0)) >>> 0)) % (2 * v);
+          m.timerLast = ms;
+          special = +(m.phase >= v);
+          break;
         case "previous":
           break;
         case "sampleHold":
@@ -7095,7 +7113,6 @@ const Graph = (() => {
         expander: +!!m.pressed,
         expOut: +!!a,
         hour: m.level ?? Math.floor((options.rtcMs ?? ms) / 3600000) % 24,
-        timer: Math.floor(ms / (v || 1)) % 2,
         analog: m.level ?? 0,
         value: v,
         pressure: m.level ?? 1013,
@@ -7283,7 +7300,6 @@ const Graph = (() => {
         stateIs: a + "==" + k,
         pass: a,
         value: k,
-        timer: "(now/" + k + ")%2",
         analog: "analogRead(" + pin + ")",
         threshold: a + ">=" + k,
         not: "!" + a,
@@ -7296,7 +7312,12 @@ const Graph = (() => {
         emit(y + " = " + expr + ";");
         continue;
       }
-      if (t === "previous") {
+      if (t === "timer") {
+        g(`uint32_t ${s}Last, ${s}Phase;`);
+        emit(
+          `${s}Phase=(${s}Phase+(now-${s}Last)%(2UL*${k}))%(2UL*${k}); ${s}Last=now; ${y}=${s}Phase>=${k};`,
+        );
+      } else if (t === "previous") {
         g(`long ${s}Saved;`);
         emit(`${y}=${s}Saved;`);
       } else if (t === "eventState") {
@@ -8077,6 +8098,7 @@ function renderGraph(action) {
           instruction07("Открыть JSON", "Open JSON"),
         ) +
         cmd("export", "Download", "JSON") +
+        cmd("workspaceCopy", "Download", "Workspace", instruction07("Обезличенная схема", "Review copy")) +
         cmd("assist", "Sparkles", instruction07("Помощник", "Assistant")) +
         cmd(
           "addBlock",
@@ -8250,6 +8272,13 @@ function renderGraph(action) {
     entries.unshift({ name, p });
     if (save("gallery", entries.slice(0, 80)))
       toast(tr("Копия сохранена", "Copy saved"));
+  });
+  bind("#workspaceCopy", () => {
+    try {
+      download("Flow-Review.json", JSON.stringify(workspaceCircuit(p), null, 2));
+    } catch (e) {
+      toast(e.message);
+    }
   });
   bind("#export", () => download("MangoFlow.json", JSON.stringify(p, null, 2)));
   bind("#import", () => {
@@ -9528,6 +9557,7 @@ function wiring(place, p) {
   );
   wiringExtras(qs(".wiring", place), p);
   Electronics.ui(qs(".wiring", place), b);
+  LabExercises.mount(qs(".wiring", place), p);
   Breadboard.ui(qs(".wiring", place), p);
 }
 function sourceEditor(place, code, apply) {
@@ -9554,6 +9584,50 @@ function sourceEditor(place, code, apply) {
   };
   edit.oninput();
   bind("#applyCode", () => apply(edit.value));
+}
+
+// Export a data-only view. No project spread, runtime settings, free text, saved
+// input or firmware. Keep this allowlist separate from backup / import.
+function workspaceCircuit(p) {
+  const { units } = Graph.validate(p);
+  // Synthetic stimuli only. Do not include a student's trace, notes, broker or credentials.
+  const vectors = {};
+  if (typeof Engineering !== "undefined") {
+    for (const mode of ["boundary", "fault", "noise"]) {
+      const csv = Engineering.stimuli(p, mode, 24, 20, 42);
+      const { samples, out } = Engineering.simulate(p, csv);
+      const expected = {};
+      for (const id of out) {
+        const values = samples.map(row => row.values[id]);
+        if (values.every(Number.isFinite)) expected[id] = values;
+      }
+      vectors[mode] = {csv, expected};
+    }
+  }
+  const loc = [];
+  Graph.compile(p, loc);
+  const profiles = Object.entries(Graph.boards).map(([key, b]) => ({
+    board: key,
+    label: b.label,
+    allowed: Object.fromEntries(p.nodes.map(n => [n.type,Graph.options(b,n.type)])),
+  }));
+  return {
+    format: "mango-flow-review-1",
+    vectors,
+    revision: Graph.programId(p),
+    board: p.board,
+    profiles,
+    nodes: p.nodes.map(n => ({
+      id: n.id,
+      type: n.type,
+      unit: units.get(n.id) || "",
+      pins: n.pins.map(Number),
+      parameter: Number.isFinite(n.value) ? n.value : null,
+      physical: Graph.def[n.type][1] !== 1,
+    })),
+    edges: p.edges.map(([from,to,slot]) => [from,to,slot]),
+    lines: Object.fromEntries(loc.flatMap((id,i)=>Number.isSafeInteger(id)?[[i+1,id]]:[])),
+  };
 }
 
 // Pure graph tools are shared with the Node tests. Keep test inputs independent
@@ -13951,6 +14025,2475 @@ const Breadboard = (() => {
 })();
 if (typeof module !== "undefined") module.exports = Breadboard;
 
+// Isolated teaching models. A sample table must be finite and bounded before
+// chart rendering. None of these experiments open a physical interface.
+const SignalBench = ({
+  t,
+  G,
+  register,
+  format: f,
+  seq,
+  output: o,
+  int,
+  input,
+  count,
+  pad,
+  sum,
+  check,
+}) => {
+  const logic = register(t("Цифровая логика", "Digital logic"));
+  const gates = ["AND", "OR", "XOR", "NAND", "NOR", "XNOR"];
+  function gate(op, a, b) {
+    switch (op) {
+      case "AND":
+        return a & b;
+      case "OR":
+        return a | b;
+      case "XOR":
+        return a ^ b;
+      case "NAND":
+        return 1 - (a & b);
+      case "NOR":
+        return 1 - (a | b);
+      case "XNOR":
+        return +(a === b);
+    }
+  }
+  const levels = [0, 1, "?"];
+  const infer = (op, a, b) => {
+    const values = new Set();
+    for (const x of a === "?" ? [0, 1] : [a])
+      for (const y of b === "?" ? [0, 1] : [b]) values.add(gate(op, x, y));
+    return values.size === 1 ? [...values][0] : "?";
+  };
+  logic(
+    "undefinedInput",
+    "Логика с обрывом",
+    "Open logic input",
+    [
+      ["A", ["?", 0, 1]],
+      ["B", levels],
+      ["Op", gates],
+    ],
+    (a, b, op) => {
+      const value = infer(op, a, b);
+      return o(
+        "A " +
+          op +
+          " B → " +
+          value +
+          "\n" +
+          t("Знак ? обозначает разомкнутый вход.", "? means disconnected."),
+        [],
+        value === "?",
+      );
+    },
+  );
+  logic(
+    "truth",
+    "Таблица и сравнение схем",
+    "Truth table and equivalence",
+    [
+      ["X = A … B", gates],
+      ["Y = X … C", gates],
+      ["U = B … C", gates],
+      ["V = A … U", gates],
+    ],
+    (x, y, u, v) => {
+      const rows = seq(8, (i) => {
+        const [a, b, c] = pad(i, 3).split("").map(Number);
+        return [
+          a,
+          b,
+          c,
+          gate(x, a, b),
+          gate(y, gate(x, a, b), c),
+          gate(u, b, c),
+          gate(v, a, gate(u, b, c)),
+        ];
+      });
+      const first = rows.find((a) => a[4] !== a[6]);
+      return o(
+        "A B C X Y U V\n" +
+          rows
+            .map((row) => row.join(" ") + (row === first ? " ◀" : ""))
+            .join("\n") +
+          "\n" +
+          (first ? "Y ≠ V · ABC " + first.slice(0, 3).join("") : "Y ≡ V"),
+        [],
+        !!first,
+      );
+    },
+  );
+  logic(
+    "add",
+    "Двоичный сумматор",
+    "Binary addition",
+    [int("A", 9, 0, 15), int("B", 7, 0, 15), ["Step", 4, 1, 4, "range"]],
+    (a, b, n) => {
+      let carry = 0;
+      const lines = seq(n, (i) => {
+        const av = (a >> i) & 1,
+          bv = (b >> i) & 1,
+          c = carry,
+          total = av + bv + c;
+        carry = total >> 1;
+        return (
+          "bit " +
+          i +
+          " · " +
+          av +
+          " + " +
+          bv +
+          " + " +
+          c +
+          " → " +
+          (total & 1) +
+          " · carry " +
+          carry
+        );
+      });
+      return o(
+        pad(a, 4) +
+          " + " +
+          pad(b, 4) +
+          "\n" +
+          lines.join("\n") +
+          (n === 4 ? "\n= " + pad(a + b, 5) : ""),
+      );
+    },
+  );
+  logic(
+    "mux4",
+    "Мультиплексор и приоритет",
+    "Multiplexer and priority",
+    [
+      ...seq(4, (i) => ["D" + i, i === 1 || i === 3]),
+      ["Address", ["00", "01", "10", "11"]],
+    ],
+    (a, b, c, d, address) => {
+      const bits = [a, b, c, d],
+        i = parseInt(address, 2),
+        high = bits.lastIndexOf(true);
+      return o(
+        "MUX " +
+          address +
+          " · D" +
+          i +
+          " → " +
+          Number(bits[i]) +
+          "\n" +
+          t("Приоритет D3 > D2 > D1 > D0", "Priority D3 > D2 > D1 > D0") +
+          " → " +
+          (high < 0 ? "—" : "D" + high + " = " + pad(high, 2)),
+      );
+    },
+  );
+  logic(
+    "shift",
+    "Сдвиговый регистр",
+    "Shift register",
+    [int("Byte", 165, 0, 255), ["CLK", 4, 0, 8, "range"], ["Latch", false]],
+    (n, k, latch) => {
+      const bits = pad(n >> (8 - k));
+      return o(
+        "IN · " +
+          pad(n) +
+          "\nCLK ×" +
+          k +
+          " → " +
+          bits +
+          "\nLED · " +
+          (latch ? bits : "00000000").replaceAll("1", "●").replaceAll("0", "○"),
+      );
+    },
+  );
+  logic(
+    "hazard",
+    "Ложный импульс",
+    "Logic glitch",
+    [int("A ns", 2, 0, 50), int("¬A ns", 14, 0, 50)],
+    (rise, fall) => {
+      const a = seq(51, (i) => +(i >= rise)),
+        b = seq(51, (i) => +(i < fall));
+      return o(
+        "A ∧ ¬A → Δt " + Math.max(0, fall - rise) + " ns",
+        [a, b, a.map((v, i) => v * b[i] + 2)],
+        fall > rise,
+        ["0", "50 ns"],
+      );
+    },
+  );
+  const mem = register(t("Цикл программы", "Program cycle"));
+  mem(
+    "recover",
+    "Прерывание записи",
+    "Interrupted write",
+    [int("A", 12), int("B", 35), ["Step", 2, 0, 3, "range"]],
+    (a, b, step) => {
+      const states = [
+        t("Нет записи", "Idle"),
+        t("Начало записи B", "Begin B"),
+        t("Данные B без подтверждения", "B not committed"),
+        t("Версия B подтверждена", "B committed"),
+      ];
+      return o(
+        "A = " +
+          a +
+          " · B = " +
+          (step >= 2 ? b : "—") +
+          "\n" +
+          states[step] +
+          "\n" +
+          t("Сбой питания → запуск", "Power loss → restart") +
+          " · " +
+          (step === 3 ? "B = " + b : "A = " + a),
+        [],
+        step === 1 || step === 2,
+      );
+    },
+  );
+  mem(
+    "queue",
+    "Очередь двух кнопок",
+    "Two-button queue",
+    [
+      count("A ms", 4, 100),
+      count("B ms", 5, 100),
+      count("OUT ms", 8, 100),
+      count("Max", 6, 64),
+    ],
+    (a, b, step, max) => {
+      let size = 0,
+        lost = 0,
+        first = null;
+      const levels = seq(101, (i) => {
+        for (const interval of [a, b])
+          if (i % interval === 0) {
+            if (size < max) size++;
+            else lost++;
+          }
+        if (size === max && first === null) first = i;
+        if (i > 0 && i % step === 0 && size) size--;
+        return size;
+      });
+      return o(
+        t("Приём перед выдачей. Заполнение", "Enqueue before service. Full") +
+          " · " +
+          (first === null ? "—" : first + " ms") +
+          " · " +
+          t("потерь", "dropped") +
+          " " +
+          lost,
+        [levels, [max, max]],
+        lost > 0,
+        ["0", "100 ms"],
+      );
+    },
+  );
+  mem(
+    "schedule",
+    "Диспетчер трёх задач",
+    "Three-task scheduler",
+    [
+      ...seq(3, (i) => count("ABC"[i] + " ms", [7, 3, 5][i], 12)),
+      count("Quantum ms", 2, 12),
+    ],
+    (a, b, c, quantum) => {
+      const draw = (q) => {
+        const pending = [a, b, c],
+          timeline = [];
+        while (pending.some(Boolean))
+          for (let i = 0; i < 3; i++) {
+            const n = Math.min(pending[i], q);
+            pending[i] -= n;
+            timeline.push("ABC"[i].repeat(n));
+          }
+        return timeline.join("");
+      };
+      return o("1 = 1 ms\nFIFO · " + draw(12) + "\nRR · " + draw(quantum));
+    },
+  );
+  const bus = register(t("Передача данных", "Data transfer"));
+  bus(
+    "lines",
+    "Границы записей UART",
+    "UART framing",
+    [
+      int("A", 23),
+      int("B", 86),
+      ["EOL", ["CRLF", "LF", "CR"]],
+      ["Cut", 2, 0, 16, "range"],
+    ],
+    (a, b, eol, cut) => {
+      const sep = { CRLF: "\r\n", LF: "\n", CR: "\r" }[eol],
+        raw = a + sep + b + sep;
+      const show = (s) => s.replaceAll("\r", "⟨CR⟩").replaceAll("\n", "⟨LF⟩");
+      const state = raw.slice(0, cut).split(sep),
+        pending = state.pop();
+      return o(
+        show(raw.slice(0, cut)) +
+          " | " +
+          show(raw.slice(cut)) +
+          "\n" +
+          t("Принято", "Complete") +
+          " · " +
+          (state.join(", ") || "—") +
+          "\n" +
+          t("Буфер", "Pending") +
+          " · " +
+          (show(pending) || "—") +
+          "\n" +
+          t("После склейки", "Reassembled") +
+          " · " +
+          raw.split(sep).slice(0, -1).join(", "),
+      );
+    },
+  );
+  bus(
+    "parity",
+    "Искажение бита UART",
+    "UART bit error",
+    [
+      int("Byte", 170, 0, 255),
+      ["Parity", ["Even", "Odd"]],
+      ["Flip", 3, 0, 7, "range"],
+      ["Flip 2", false],
+    ],
+    (v, p, k, two) => {
+      const parity = (n) =>
+        [...pad(n)].filter((c) => c === "1").length % 2 ^ +(p === "Odd");
+      const rx = v ^ (1 << k) ^ (two ? 1 << (k + 1) % 8 : 0),
+        error = parity(rx) !== parity(v);
+      return o(
+        "TX " +
+          pad(v) +
+          " P" +
+          parity(v) +
+          "\nRX " +
+          pad(rx) +
+          " P" +
+          parity(v) +
+          "\n" +
+          (error
+            ? t("Ошибка чётности", "Parity error")
+            : t("Две ошибки не обнаружены", "Two errors not detected")),
+        [],
+        error,
+      );
+    },
+  );
+  bus(
+    "baud",
+    "Рассогласование UART 8N1",
+    "UART 8N1 clock mismatch",
+    [
+      int("Byte", 165, 0, 255),
+      count("TX baud", 9600, 1e7),
+      count("RX baud", 8800, 1e7),
+    ],
+    (a, tx, rx) => {
+      const bits = [0, ...seq(8, (i) => (a >> i) & 1), 1];
+      const seen = bits.map(
+        (_, i) => bits[Math.floor(((i + 0.5) * tx) / rx)] ?? 1,
+      );
+      const i = seen.findIndex((v, i) => v !== bits[i]);
+      return o(
+        "TX " +
+          bits.join("") +
+          "\nRX " +
+          seen.join("") +
+          "\n" +
+          (i < 0
+            ? "✓"
+            : t("Первое отличие, позиция", "First mismatch, position") +
+              " " +
+              i),
+        [bits, seen.map((v) => v + 2)],
+        i >= 0,
+      );
+    },
+  );
+  bus(
+    "stretch",
+    "I²C · ожидание и подтверждение",
+    "I²C stretch and acknowledgement",
+    [
+      count("kHz", 100, 1000),
+      int("Stretch µs", 25, 0, 500),
+      ["NACK", ["—", "Addr", "Byte 1", "Byte 2"]],
+    ],
+    (khz, delay, nack) => {
+      const n = nack === "Addr" ? 1 : nack === "Byte 1" ? 2 : 3;
+      const parts = seq(
+        n,
+        (i) =>
+          (i ? "Byte " + i : "Addr") +
+          " " +
+          (i === n - 1 && nack !== "—" ? "×" : "✓"),
+      );
+      const period = 1000 / khz,
+        stretchStart = 8 * period,
+        total = period * n * 9 + delay;
+      const samples = seq(1401, (k) => (k * total) / 1400);
+      const clock = samples.map((t) => {
+        if (t >= stretchStart && t < stretchStart + delay) return 0;
+        return +(((t >= stretchStart ? t - delay : t) / period) % 1 >= 0.5);
+      });
+      // Show SDA only during acknowledge slots. Higher trace is the
+      // normal ninth clock, lower one the actual line with stretching.
+      const baseline = samples.map(
+        (t) => 2 + +(t < period * n * 9 && (t / period) % 1 >= 0.5),
+      );
+      const ack = samples.map((t) => {
+        const pos =
+          t < stretchStart
+            ? t
+            : t < stretchStart + delay
+              ? stretchStart
+              : t - delay;
+        const k = Math.floor(pos / period);
+        return (
+          4 + (k % 9 === 8 ? (nack !== "—" && k === 9 * n - 1 ? 1 : 0) : 0.5)
+        );
+      });
+      return o(
+        "S → " +
+          parts.join(" → ") +
+          " → P\n" +
+          f((n * 9 * 1000) / khz) +
+          " + " +
+          delay +
+          " µs = " +
+          f((n * 9 * 1000) / khz + delay) +
+          " µs\nSCL · SCL ref · ACK ↓ / NACK ↑",
+        [clock, baseline, ack],
+        nack !== "—",
+        ["0", f(total) + " µs"],
+        [stretchStart / total, (stretchStart + delay) / total],
+      );
+    },
+  );
+  bus(
+    "selectSPI",
+    "Два датчика SPI",
+    "Two SPI devices",
+    [
+      ["CS A", false],
+      ["CS B", false],
+      int("A", 35, 0, 255),
+      int("B", 224, 0, 255),
+    ],
+    (a, b, x, y) => {
+      const conflict = !a && !b;
+      return o(
+        "CS ↓ = ON · MISO " +
+          (conflict
+            ? t("конфликт выходов", "conflicting drivers")
+            : a && b
+              ? "Z"
+              : pad(a ? y : x)) +
+          "\nA " +
+          (a ? "Z" : pad(x)) +
+          " · B " +
+          (b ? "Z" : pad(y)),
+        [],
+        conflict,
+      );
+    },
+  );
+  bus(
+    "payload",
+    "Размер пакета телеметрии",
+    "Telemetry packet size",
+    [count("N", 8, 1024), int("ADC", 2056, 0, 65535), int("Δ", 5, -500, 500)],
+    (n, adc, step) => {
+      const data = seq(n, (i) => adc + step * i);
+      check(
+        data.every((x) => x >= 0 && x <= 65535),
+        "0 ≤ ADC ≤ 65535",
+      );
+      const text = JSON.stringify(data);
+      return o(
+        "JSON " +
+          text.length +
+          " B · uint16 " +
+          new Uint16Array(data).byteLength +
+          " B\n" +
+          text.slice(0, 56) +
+          (text.length > 56 ? "…" : ""),
+      );
+    },
+  );
+  bus(
+    "rs485",
+    "Отражения на линии RS-485",
+    "RS-485 reflections",
+    [
+      input("L m", 50, 0.5, 10000),
+      input("Z₀ Ω", 120, 10, 1000),
+      input("R source Ω", 40, 1, 1e4),
+      input("R end Ω", 1000, 1, 1e6),
+      input("v m/µs", 200, 10, 300),
+    ],
+    (l, z, s, r, v) => {
+      const delay = l / v,
+        reflection = (r - z) / (r + z),
+        source = (s - z) / (s + z),
+        initial = z / (z + s);
+      const reference = seq(201, (k) => (k < 20 ? 0 : initial));
+      const wave = seq(201, (k) => {
+        let voltage = 0;
+        for (let i = 0; i < 5; i++)
+          if (k >= 20 + 40 * i)
+            voltage += initial * (1 + reflection) * (reflection * source) ** i;
+        return voltage;
+      });
+      return o(
+        "Δt = " +
+          f(delay) +
+          " µs · Γ = " +
+          f(reflection) +
+          "\n" +
+          t(
+            "Ступень 1 В на приёмнике, сравнение с согласованным концом. Без потерь.",
+            "1 V step at receiver versus matched termination. Lossless model.",
+          ),
+        [wave, reference],
+        false,
+        ["0", f(10 * delay) + " µs"],
+      );
+    },
+  );
+  logic(
+    "kmap",
+    "Карта Карно · группа 2×2",
+    "Karnaugh map · 2×2 group",
+    [
+      ["AB", ["00", "01", "11", "10"]],
+      ["CD", ["00", "01", "11", "10"]],
+    ],
+    (ab, cd) => {
+      const gray = ["00", "01", "11", "10"],
+        r = gray.indexOf(ab),
+        c = gray.indexOf(cd);
+      const group = [];
+      const diagram = gray
+        .map(
+          (row, y) =>
+            row +
+            "   " +
+            gray
+              .map((col, x) => {
+                if (
+                  (y === r || y === (r + 1) % 4) &&
+                  (x === c || x === (c + 1) % 4)
+                ) {
+                  group.push(row + col);
+                  return "■ ";
+                }
+                return "· ";
+              })
+              .join(" "),
+        )
+        .join("\n");
+      const fixed = [],
+        drop = [];
+      for (let i = 0; i < 4; i++) {
+        if (group.every((v) => v[i] === group[0][i]))
+          fixed.push((group[0][i] === "1" ? "" : "¬") + "ABCD"[i]);
+        else drop.push("ABCD"[i]);
+      }
+      return o(
+        "AB   00 01 11 10  CD\n" +
+          diagram +
+          "\n" +
+          fixed.join(" ∧ ") +
+          " · " +
+          t("Убраны ", "Removed ") +
+          drop.join(", "),
+      );
+    },
+  );
+};
+if (typeof module !== "undefined") module.exports = SignalBench;
+
+// Small, local series for reproducible class experiments. No expression
+// evaluation. Only decimal values, bounded arrays and explicit units.
+const MeterBench = ({
+  t,
+  register,
+  format: f,
+  seq,
+  output: o,
+  int,
+  input,
+  count,
+  sum,
+  check,
+}) => {
+  const series = (label, s) => [label, s];
+  const read = (s, min = 2, max = 96) => {
+    const parts = s.trim().split(/\s+/);
+    check(
+      parts.length >= min &&
+        parts.length <= max &&
+        parts.every((v) => /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(v)),
+      t("Введите через пробел числа", "Enter space-separated numbers") +
+        " · " +
+        min +
+        "…" +
+        max,
+    );
+    const values = parts.map((v) => Number(v.replace(",", ".")));
+    check(
+      values.every((v) => Math.abs(v) <= 1e8),
+      "|x| ≤ 10⁸",
+    );
+    return values;
+  };
+  const equalLength = (a, b) =>
+    check(
+      a.length === b.length,
+      t("Оба ряда должны быть одной длины", "Series lengths must match"),
+    );
+  const interpolate = (xs, ys, x) => {
+    equalLength(xs, ys);
+    check(
+      xs.every((v, i) => !i || v - xs[i - 1] >= 1e-7),
+      "X₁ < X₂ < … · Δ ≥ 10⁻⁷",
+    );
+    if (x < xs[0] || x > xs.at(-1)) return null;
+    const i = xs.findIndex((v, i) => i && v >= x);
+    return (
+      ys[i - 1] + ((x - xs[i - 1]) / (xs[i] - xs[i - 1])) * (ys[i] - ys[i - 1])
+    );
+  };
+  const meter = register(t("Метрология", "Metrology"));
+  meter(
+    "meterRange",
+    "Журнал вольтметра",
+    "Voltmeter log",
+    [
+      series("V", "2.129 2.103 25 2.10"),
+      input("± max V", 20),
+      input("± Δ V", 0.05),
+      input("0 V", 0.02, -1e8, 1e8),
+      input(t("Шаг, мин", "Step min"), 1),
+      int(t("Прогрев, мин", "Warm-up min"), 1, 0, 1e5),
+    ],
+    (s, max, u, z, step, warm) => {
+      const samples = read(s),
+        digits = Math.max(0, -Math.floor(Math.log10(u))),
+        good = [];
+      const fmt = (n) => n.toFixed(digits);
+      const log = samples.map((v, i) => {
+        const ready = i * step >= warm && Math.abs(v) <= max;
+        if (ready) good.push(v - z);
+        return (
+          "#" +
+          (i + 1) +
+          " · " +
+          v +
+          " → " +
+          (Math.abs(v) > max
+            ? "OL ×"
+            : fmt(v - z) + " ± " + fmt(u) + " V" + (ready ? "" : " ☾"))
+        );
+      });
+      const end = step * (samples.length - 1);
+      return o(
+        t("Исходное → с поправкой", "Raw → corrected") +
+          " · −(" +
+          z +
+          ") V\n" +
+          log.join("\n") +
+          "\nμ · n=" +
+          good.length +
+          " · " +
+          (good.length ? fmt(sum(good) / good.length) + " V" : "—") +
+          "\n☾ " +
+          t("прогрев", "warm-up") +
+          " · OL " +
+          t("перегрузка", "overload"),
+        [samples],
+        samples.some((v) => Math.abs(v) > max) || !good.length,
+        ["0", f(end) + " min"],
+        warm ? [Math.min(1, warm / end)] : [],
+      );
+    },
+  );
+  meter(
+    "ranges",
+    "Диапазон и разрешение",
+    "Range and resolution",
+    [
+      input("U V", 3.3, 0),
+      count("Counts", 2000),
+      input("A ±V", 2),
+      input("B ±V", 20),
+    ],
+    (v, c, ...ranges) =>
+      o(
+        ranges
+          .map(
+            (r, i) =>
+              (i ? "B" : "A") +
+              " · ±" +
+              r +
+              " V · Δ " +
+              f((1000 * r) / c) +
+              " mV · " +
+              (v >= r ? "OL ×" : f(r - v) + " V " + t("запас", "headroom")),
+          )
+          .join("\n"),
+      ),
+  );
+  meter(
+    "kelvin",
+    "Сопротивление по двум и четырём проводам",
+    "Two and four wire measurement",
+    [input("R mΩ", 20), input("Lead mΩ", 12, 0)],
+    (r, a) =>
+      o(
+        "2 × " +
+          a +
+          " + " +
+          r +
+          " = " +
+          f(2 * a + r) +
+          " mΩ · Δ " +
+          f((200 * a) / r) +
+          "%\n4-W · " +
+          r +
+          " mΩ",
+      ),
+  );
+  meter(
+    "hysteresis",
+    "Прямой и обратный ход",
+    "Sensor hysteresis",
+    [series("↑", "0 1 2 3 4"), series("↓", "4 3.1 2.3 1.2 0")],
+    (a, b) => {
+      const x = read(a),
+        y = read(b).reverse();
+      equalLength(x, y);
+      const diff = x.map((v, i) => Math.abs(v - y[i])),
+        peak = Math.max(...diff);
+      return o("max |↑ − ↓| = " + f(peak) + " · #" + (diff.indexOf(peak) + 1), [
+        x,
+        y,
+      ]);
+    },
+  );
+  meter(
+    "calibration",
+    "Калибровка по точкам",
+    "Multi-point calibration",
+    [
+      series("X", "0 200 500 900"),
+      series("Y", "0 10 20 30"),
+      input("X₀", 350, -1e8, 1e8),
+    ],
+    (a, b, x) => {
+      const xs = read(a),
+        ys = read(b),
+        value = interpolate(xs, ys, x),
+        lo = xs[0],
+        span = xs.at(-1) - lo;
+      return o(
+        value === null
+          ? t("Вне диапазона калибровки", "Outside calibration range")
+          : "Y₀ = " + f(value),
+        [
+          seq(101, (i) =>
+            interpolate(xs, ys, i === 100 ? xs.at(-1) : lo + (span * i) / 100),
+          ),
+        ],
+        value === null,
+        [lo, xs.at(-1)],
+        value === null ? [] : [(x - lo) / span],
+      );
+    },
+  );
+  meter(
+    "driftRef",
+    "Контрольный образец",
+    "Reference drift",
+    [
+      input(t("Эталон", "Reference"), 10, -1e8),
+      input(t("До", "Before"), 10.2, -1e8),
+      input(t("После", "After"), 10.4, -1e8),
+      input("Δ max", 0.1),
+    ],
+    (ref, before, after, max) =>
+      o(
+        "Δ₁ " +
+          f(before - ref) +
+          " → Δ₂ " +
+          f(after - ref) +
+          " · Δ₂ − Δ₁ = " +
+          f(after - before),
+        [
+          [before, after],
+          [ref, ref],
+        ],
+        Math.abs(after - before) > max,
+      ),
+  );
+  meter(
+    "overlap",
+    "Пересечение интервалов",
+    "Overlapping intervals",
+    [
+      input("A", 1, -1e8, 1e8),
+      input("± A", 0.03),
+      input("B", 1.04, -1e8, 1e8),
+      input("± B", 0.02),
+    ],
+    (a, da, b, db) => {
+      const lo = Math.max(a - da, b - db),
+        hi = Math.min(a + da, b + db);
+      return o(
+        "[A] ∩ [B] = " +
+          (lo > hi ? "∅" : "[" + f(lo) + " … " + f(hi) + "]") +
+          " · |A−B| = " +
+          f(Math.abs(a - b)),
+        [],
+        lo > hi,
+      );
+    },
+  );
+  const power = register(t("Таблицы и питание", "Curves and power"));
+  power(
+    "capacitor",
+    "Ёмкость под напряжением",
+    "Capacitance vs voltage",
+    [
+      series("V", "0 1 2 3 4 5"),
+      series("µF", "10 9.9 9 8 5.2 4"),
+      input("V", 4.5, 0),
+    ],
+    (a, b, x) => {
+      const xs = read(a),
+        ys = read(b),
+        v = interpolate(xs, ys, x);
+      check(xs[0] === 0 && ys.every((y) => y > 0), "X₁ = 0 · C > 0");
+      return o(
+        v == null
+          ? "V > " + xs.at(-1)
+          : "C = " + f(v) + " µF · Δ " + f((v / ys[0] - 1) * 100) + "%",
+        [seq(101, (i) => interpolate(xs, ys, xs.at(-1) * (i / 100)))],
+        v === null,
+        ["0", xs.at(-1) + " V"],
+        v == null ? [] : [x / xs.at(-1)],
+      );
+    },
+  );
+  power(
+    "cold",
+    "Ёмкость и температура",
+    "Capacity vs temperature",
+    [
+      series("°C", "-10 0 20 35"),
+      series("mAh", "650 850 1000 950"),
+      input("°C", 10, -100, 150),
+      input("mA", 25),
+    ],
+    (a, b, temp, current) => {
+      const xs = read(a),
+        ys = read(b),
+        q = interpolate(xs, ys, temp);
+      check(
+        ys.every((y) => y > 0),
+        "mAh > 0",
+      );
+      return o(
+        q === null
+          ? t("Нет данных", "No data")
+          : f(q) + " mAh · " + f(q / current) + " h",
+        [],
+        q === null,
+      );
+    },
+  );
+  power(
+    "solar",
+    "Суточный баланс солнечного датчика",
+    "Daily solar budget",
+    [
+      input("Wh max", 10),
+      input("Wh start", 3, 0),
+      input("W", 1),
+      series("PV W × 1 h", "0 0 0 0 0 0 1 2 3 3 3 3 3 3 3 2 1 0 0 0 0 0 0 0"),
+    ],
+    (max, start, w, s) => {
+      check(start <= max, "Wh start ≤ Wh max");
+      const pv = read(s, 24, 24);
+      check(
+        pv.every((v) => v >= 0),
+        "PV ≥ 0",
+      );
+      const line = [start],
+        lost = [];
+      pv.forEach((v, i) => {
+        const q = line.at(-1) + v - w;
+        if (q < 0) lost.push(i);
+        line.push(Math.min(max, Math.max(0, q)));
+      });
+      return o(
+        t("Часы дефицита", "Shortfall hours") +
+          " · " +
+          (lost.join(", ") || "—") +
+          "\n24 h → " +
+          f(line.at(-1)) +
+          " Wh",
+        [line],
+        !!lost.length,
+        ["0", "12", "24 h"],
+      );
+    },
+  );
+  power(
+    "sendEnergy",
+    "Энергия между отметками журнала",
+    "Energy over a log interval",
+    [
+      series("mW", "2 500 1 480 2 470 4"),
+      input("Δt ms", 25),
+      int("Start #", 1, 1, 96),
+      int("Stop #", 7, 1, 96),
+    ],
+    (s, dt, a, b) => {
+      const values = read(s);
+      check(
+        values.every((v) => v >= 0) && a < b && b <= values.length,
+        "P ≥ 0 · A < B ≤ N",
+      );
+      let q = 0;
+      for (let i = a; i < b; i++) q += (values[i] + values[i - 1]) * 0.5 * dt;
+      const x = values.length - 1;
+      return o(
+        t(
+          "Включите повторы до подтверждения",
+          "Include all retries until ACK",
+        ) +
+          "\nΣ " +
+          f(q) +
+          " µJ · " +
+          f(q / 3600) +
+          " µWh",
+        [values],
+        false,
+        ["1", x + 1],
+        [(a - 1) / x, (b - 1) / x],
+      );
+    },
+  );
+  const light = register(t("Свет и матрицы", "LED and matrices"));
+  const rgb = "RGB".split("").map((c, i) => int(c, [255, 128, 64][i], 0, 255));
+  light(
+    "matrix",
+    "Матрица · пик и ограничение тока",
+    "Matrix peak and current limit",
+    [
+      ...rgb,
+      series("LED ×", "1 5 10 16 2"),
+      input("mA / channel", 20),
+      input("max mA", 200),
+    ],
+    (r, g, b, s, ma, max) => {
+      const n = read(s);
+      check(
+        n.every((v) => Number.isInteger(v) && v >= 0),
+        "N ≥ 0",
+      );
+      const draw = n.map((v) => (v * ma * (r + g + b)) / 255),
+        peak = Math.max(...draw);
+      const factor = peak > max ? max / peak : 1,
+        clamped = [r, g, b].map((v) => Math.floor(v * factor));
+      return o(
+        "#" +
+          (draw.indexOf(peak) + 1) +
+          " · " +
+          f(peak) +
+          " mA · Δ " +
+          f(max - peak) +
+          " mA\nRGB ×" +
+          f(factor) +
+          " → " +
+          clamped.join(" / ") +
+          "\n" +
+          t(
+            "Только каналы, без тока покоя",
+            "Channels only, idle draw excluded",
+          ),
+        [draw, n.map((v) => (v * ma * sum(clamped)) / 255)],
+        factor < 1,
+      );
+    },
+  );
+  light(
+    "channel",
+    "Порядок цветов и общий анод",
+    "Channels and common anode",
+    [
+      ["Byte", [1, 2, 3]],
+      ["Order", ["RGB", "GRB"]],
+      [t("Общий анод", "Common anode"), false],
+    ],
+    (k, order, common) => {
+      const c = order[k - 1],
+        level = "RGB".split("").map((ch) => Number((c === ch) !== common));
+      return {
+        ...o(
+          c +
+            " · R G B → " +
+            level.join(" ") +
+            (common
+              ? "\n" +
+                t(
+                  "Общий анод у +V, низкий уровень замыкает цепь.",
+                  "Anode at +V, low output sinks current.",
+                )
+              : ""),
+        ),
+        swatches: [c === "R" ? "#ff0000" : c === "G" ? "#00ff00" : "#0000ff"],
+      };
+    },
+  );
+  light(
+    "gamma",
+    "Лестница яркости",
+    "Brightness steps",
+    [input("γ", 2.2, 0.1, 5)],
+    (gamma) => {
+      const linear = seq(12, (i) => i / 11),
+        adjusted = linear.map((v) => v ** gamma);
+      return {
+        ...o("PWM · γ 1 / γ " + gamma, [linear, adjusted]),
+        swatches: [...linear, ...adjusted].map(
+          (v) =>
+            "#" +
+            Math.round(v * 255)
+              .toString(16)
+              .padStart(2, "0")
+              .repeat(3),
+        ),
+      };
+    },
+  );
+  light(
+    "snake",
+    "Адрес подсветки змейкой",
+    "Serpentine LED address",
+    [count("W", 8, 12), count("H", 8, 12), int("LED", 11, 0, 143)],
+    (w, h, index) => {
+      check(index < w * h, "LED < " + w * h);
+      const y = Math.floor(index / w),
+        x = y % 2 ? w - 1 - (index % w) : index % w;
+      return o(
+        "X = " +
+          x +
+          " · Y = " +
+          y +
+          "\n" +
+          seq(h, (j) =>
+            seq(w, (i) => (j === y && i === x ? "●" : "·")).join(" "),
+          ).join("\n"),
+      );
+    },
+  );
+  light(
+    "strip",
+    "Частота кадров ленты",
+    "LED strip frame rate",
+    [
+      count("LED", 150),
+      count("bit", 24),
+      input("kbit/s", 800),
+      input("Reset µs", 280),
+      input("fps", 60),
+    ],
+    (n, bits, speed, reset, fps) => {
+      const us = (n * bits * 1000) / speed + reset;
+      return o(f(us) + " µs · max " + f(1e6 / us) + " fps", [], us * fps > 1e6);
+    },
+  );
+  light(
+    "sampleColor",
+    "Сравнение с белым эталоном",
+    "White reference",
+    [
+      ...rgb,
+      ...rgb.map(([c]) => input("White " + c, 255, 1, 65535)),
+      int("Ambient", 10, 0, 255),
+    ],
+    (r, g, b, ...refs) => {
+      const ambient = refs.pop();
+      check(
+        refs.every((v) => v > ambient),
+        "White > Ambient",
+      );
+      const values = [r, g, b].map((v, i) =>
+        Math.max(0, (v - ambient) / (refs[i] - ambient)),
+      );
+      return o(
+        "RGB % · " + values.map((v) => f(v * 100)).join(" / "),
+        [],
+        values.some((v) => v > 1),
+      );
+    },
+  );
+  light(
+    "contrast",
+    "Контраст sRGB",
+    "sRGB contrast",
+    [...rgb, ...rgb.map(([c]) => int("BG " + c, 24, 0, 255))],
+    (...bytes) => {
+      const a = bytes.slice(0, 3),
+        b = bytes.slice(3);
+      const lum = (c) =>
+        sum(
+          c.map((v, i) => {
+            const x = v / 255;
+            return (
+              [0.2126, 0.7152, 0.0722][i] *
+              (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)
+            );
+          }),
+        );
+      const lo = lum(a) + 0.05,
+        hi = lum(b) + 0.05,
+        k = Math.max(lo, hi) / Math.min(lo, hi);
+      return {
+        ...o(
+          f(k) + " ∶ 1 · " + t("Обычный текст 4,5 ∶ 1", "Body text 4.5 ∶ 1"),
+          [],
+          k < 4.5,
+        ),
+        swatches: [a, b].map(
+          (c) => "#" + c.map((x) => x.toString(16).padStart(2, "0")).join(""),
+        ),
+      };
+    },
+  );
+  const stem = register(t("Домашние опыты", "Everyday experiments"));
+  const sample = (n, label, seed) => series(label + " ×" + n, seed);
+  stem(
+    "window",
+    "Метеостанция · сутки",
+    "Weather station · day",
+    [
+      sample(
+        24,
+        t("Солнце", "Sun"),
+        "12 11 11 10 9 9 12 14 17 19 21 24 30 31 33 32 29 27 23 18 16 15 14 14",
+      ),
+      sample(
+        24,
+        t("Тень", "Shade"),
+        "12 11 11 10 9 9 12 13 15 16 18 19 20 21 22 22 21 20 19 18 16 15 14 14",
+      ),
+    ],
+    (a, b) => {
+      const sun = read(a, 24, 24),
+        shade = read(b, 24, 24),
+        delta = sun.map((v, i) => v - shade[i]),
+        max = Math.max(...delta);
+      return o(
+        "max Δ " +
+          f(max) +
+          " °C · " +
+          delta.indexOf(max) +
+          " h · μΔ " +
+          f(sum(delta) / 24) +
+          " °C",
+        [sun, shade],
+        false,
+        ["0", "23 h"],
+      );
+    },
+  );
+  stem(
+    "tea",
+    "Чашка с крышкой и без",
+    "Cup with and without a lid",
+    [
+      series(t("С крышкой, °C", "With lid °C"), "82 80 78 76 74 72"),
+      series(t("Без крышки, °C", "Without lid °C"), "86 83 80 75 70 65"),
+      input("T₀ °C", 80),
+      input("Δt min", 1),
+    ],
+    (a, b, initial, k) => {
+      const lines = [a, b].map((s) => {
+        const row = read(s),
+          i = row.indexOf(initial);
+        check(
+          i >= 0 && i < row.length - 1,
+          t(
+            "Общая начальная температура должна быть в обоих рядах до конца опыта.",
+            "Use an initial value present before the end in both series.",
+          ),
+        );
+        return row.slice(i);
+      });
+      const n = Math.min(...lines.map((v) => v.length));
+      return o(
+        "T₀ " +
+          initial +
+          " °C · Δ " +
+          f(lines[0][n - 1] - lines[1][n - 1]) +
+          " °C",
+        lines.map((v) => v.slice(0, n)),
+        false,
+        ["0", f((n - 1) * k) + " min"],
+      );
+    },
+  );
+  stem(
+    "air",
+    "Проветривание аудитории",
+    "Classroom ventilation",
+    [
+      series("CO₂ ppm", "1000 1300 1400 1320 990 830 740"),
+      count(t("Окно открыто, №", "Opened at #"), 3, 96),
+      input("Δt min", 1),
+      input("ppm", 850),
+    ],
+    (s, start, dt, limit) => {
+      const values = read(s);
+      check(
+        start <= values.length && values.every((v) => v >= 0),
+        "CO₂ ≥ 0 · # ≤ N",
+      );
+      const i = values.findIndex((v, j) => j >= start - 1 && v <= limit);
+      return o(
+        "Δt " + (i < 0 ? "—" : f((i - start + 1) * dt) + " min"),
+        [values, [limit, limit]],
+        i < 0,
+        ["1", values.length],
+        [
+          (start - 1) / (values.length - 1),
+          ...(i < 0 ? [] : [i / (values.length - 1)]),
+        ],
+      );
+    },
+  );
+  stem(
+    "pendulum",
+    "Период маятника",
+    "Pendulum period",
+    [input("L cm", 25), input("g m/s²", 9.81), input("t s", 10)],
+    (l, g, dt) => {
+      const period = 2 * Math.PI * Math.sqrt(l / (100 * g));
+      check(dt / period <= 20, "t ≤ 20 T");
+      const wave = seq(2001, (i) =>
+        Math.cos((i * 2 * Math.PI * dt) / period / 2000),
+      );
+      const times = [];
+      for (let i = 1; i < wave.length; i++)
+        if (wave[i - 1] > 0 && wave[i] <= 0) times.push((i * dt) / 2000);
+      const n = Math.max(times.length - 1, 0);
+      return o(
+        "N = " +
+          n +
+          " · T = " +
+          f(period) +
+          " s · " +
+          t("Ворота", "Gate") +
+          " = " +
+          (n ? f((times.at(-1) - times[0]) / n) + " s" : "—"),
+        [wave],
+        false,
+        ["0", dt + " s"],
+        times.map((v) => v / dt),
+      );
+    },
+  );
+  stem(
+    "sorter",
+    "Сортировка по цвету",
+    "Colour sorter",
+    [
+      series("RGB · 0…255", "220 10 5 20 220 14 21 32 30 5 20 200"),
+      int("Δ min", 20, 1, 255),
+    ],
+    (s, min) => {
+      const v = read(s, 3);
+      check(
+        v.length % 3 === 0 && v.every((x) => x >= 0 && x <= 255),
+        "R G B · 0…255",
+      );
+      const list = seq(v.length / 3, (i) => {
+        const c = v.slice(i * 3, i * 3 + 3),
+          [hi, second] = [...c].sort((x, y) => y - x);
+        return hi - second < min ? "?" : "RGB"[c.indexOf(hi)];
+      });
+      return o(
+        list.join(" → ") +
+          "\n" +
+          [..."RGB?"]
+            .map((k) => k + " ×" + list.filter((v) => v === k).length)
+            .join(" · "),
+      );
+    },
+  );
+  stem(
+    "scale",
+    "Весы с тарированием",
+    "Tared scale",
+    [
+      input("Tare", 50, 0),
+      input("ADC/g", 3),
+      series("g", "100 250 500"),
+      series("ADC", "350 801 1546"),
+    ],
+    (zero, k, a, b) => {
+      const ref = read(a, 3, 3),
+        x = read(b, 3, 3).map((v) => (v - zero) / k);
+      return o(
+        ref
+          .map((v, i) => v + " g → " + f(x[i]) + " g · Δ " + f(x[i] - v) + " g")
+          .join("\n"),
+        [ref, x],
+      );
+    },
+  );
+  stem(
+    "luxMap",
+    "План освещения",
+    "Light map",
+    [count("W", 3, 10), series("lx", "305 480 651 280 400 450 220 320 391")],
+    (w, s) => {
+      const data = read(s);
+      check(
+        data.length % w === 0 && data.every((x) => x >= 0),
+        "W × H · lx ≥ 0",
+      );
+      const hi = Math.max(...data),
+        lo = Math.min(...data),
+        symbols = "░▒▓█";
+      return o(
+        seq(data.length / w, (y) =>
+          data
+            .slice(w * y, w * (y + 1))
+            .map(
+              (v) =>
+                symbols[Math.round((3 * (v - lo)) / (hi - lo || 1))] +
+                " " +
+                f(v),
+            )
+            .join("  "),
+        ).join("\n") +
+          "\n" +
+          lo +
+          "…" +
+          hi +
+          " lx",
+      );
+    },
+  );
+  stem(
+    "tank",
+    "Объём цилиндрического сосуда",
+    "Cylindrical tank fill rate",
+    [
+      input("Ø cm", 20),
+      input("H cm", 50),
+      input("d₁ cm", 40, 0),
+      input("d₂ cm", 20, 0),
+      input("Δt s", 10),
+    ],
+    (d, h, a, b, dt) => {
+      check(Math.max(a, b) <= h, "d ≤ H");
+      const k = (Math.PI * d * d) / 4000;
+      return o(
+        f((h - a) * k) +
+          " L → " +
+          f((h - b) * k) +
+          " L · " +
+          f(((a - b) * k) / dt) +
+          " L/s · " +
+          t("До края", "Until full") +
+          " " +
+          (a > b ? f((b * dt) / (a - b)) + " s" : "—"),
+      );
+    },
+  );
+  stem(
+    "people",
+    "Два датчика прохода",
+    "Pair of entry sensors",
+    [
+      series("A ms", "0 700 1300 2200"),
+      series("B ms", "120 615 1300 2900"),
+      input("Δ max ms", 300),
+    ],
+    (a, b, dt) => {
+      const x = read(a),
+        y = read(b);
+      equalLength(x, y);
+      const paths = x.map((v, i) =>
+        v === y[i] || Math.abs(v - y[i]) > dt ? "?" : v < y[i] ? "→" : "←",
+      );
+      return o(
+        t(
+          "По одной паре отметок на проход.",
+          "One timestamp pair per passage.",
+        ) +
+          "\n" +
+          paths.join(" ") +
+          "\n" +
+          [..."→←?"]
+            .map((k) => k + " ×" + paths.filter((v) => v === k).length)
+            .join(" · "),
+      );
+    },
+  );
+};
+if (typeof module !== "undefined") module.exports = MeterBench;
+
+// One small, bounded truth table for the open Flow graph. Unknown inputs
+// propagate through combinational logic; outputs with stored state are rejected.
+const LabExercises = (() => {
+  function truth(p, G) {
+    const { order, links } = G.validate(p, false);
+    const sensors = ["touch", "button", "expander"];
+    const sources = order.filter((n) => sensors.includes(n.type)),
+      outputs = order.filter((n) =>
+        ["led", "expOut", "debug"].includes(n.type),
+      );
+    if (
+      !outputs.length ||
+      sources.length > 6 ||
+      order.some(
+        (n) =>
+          ![
+            ...sensors,
+            "led",
+            "expOut",
+            "debug",
+            "both",
+            "either",
+            "pass",
+            "not",
+            "value",
+          ].includes(n.type) ||
+          n.start !== undefined ||
+          (n.type === "value" && ![0, 1].includes(n.value)),
+      )
+    )
+      return null;
+    return {
+      ids: order.map((n) => n.id),
+      rows: Array.from({ length: 1 << sources.length }, (_, i) => {
+        const bits = new Map(sources.map((s, j) => [s.id, (i >> j) & 1]));
+        return order.map((n) => {
+          const [a, b] = links.get(n.id).map((id) => bits.get(id) ?? "?");
+          const value = sensors.includes(n.type)
+            ? bits.get(n.id)
+            : n.type === "value"
+              ? n.value
+              : n.type === "both"
+                ? a === 0 || b === 0
+                  ? 0
+                  : a === 1 && b === 1
+                    ? 1
+                    : "?"
+                : n.type === "either"
+                  ? a === 1 || b === 1
+                    ? 1
+                    : a === 0 && b === 0
+                      ? 0
+                      : "?"
+                  : n.type === "not"
+                    ? a === "?"
+                      ? "?"
+                      : 1 - a
+                    : a;
+          bits.set(n.id, value);
+          return value;
+        });
+      }),
+    };
+  }
+  function mount(el, p) {
+    const table = truth(p, Graph);
+    if (table) {
+      el.insertAdjacentHTML(
+        "beforeend",
+        `<details class="eng" id="truthBench"><summary>${tr("Таблица истинности открытой схемы", "Truth table for this diagram")}</summary><p>${tr("Номера блоков по порядку вычисления. Знак ? означает неопределённый вход или результат.", "Block IDs in evaluation order. ? means an unknown input or output.")}</p><pre></pre></details>`,
+      );
+      qs("#truthBench pre").textContent = [
+        table.ids.map((id) => "#" + id),
+        ...table.rows,
+      ]
+        .map((row) => row.map((cell) => String(cell).padEnd(6)).join(""))
+        .join("\n");
+    }
+    el.insertAdjacentHTML(
+      "beforeend",
+      `<details class="eng" id="buttonTest"><summary>${tr("Одиночное, двойное и долгое нажатие", "Single, double and long press")}</summary>
+      <div class="wrap"><label>${tr("Окно пары", "Double ms")} <input id="pairMs" type="number" value="350" min="80" max="1000" step="1" required></label><label>${tr("Долгое, мс", "Long ms")} <input id="longMs" type="number" value="700" min="100" max="5000" required></label>
+      ${button("buttonProbe", tr("Кнопка", "Push"))}</div><output id="pressLabel"></output></details>
+     <details class="eng" id="ledBanner"><summary>${tr("Проверка трёх LED-панелей", "Three-panel LED test")}</summary>
+     <label>${tr("Текст", "Text")} <input type="text" id="scrollWord" maxlength="40" value="Mango →"></label>
+     <label>${tr("Сдвиг", "Shift")} <input id="scrollStep" type="range" min="0" max="210" value="30"></label>
+     <div class="wrap">${[1, 2, 3].map((i) => `<label><input type="checkbox" data-mirror="${i}">↔ ${i}</label>`).join("")}</div>
+     <canvas id="matrixCanvas" width="432" height="80" style="width:100%;max-width:432px"></canvas></details>`,
+    );
+    const banner = qs("#matrixCanvas").getContext("2d"),
+      mirrored = all("[data-mirror]");
+    const redraw = () => {
+      banner.fillStyle = "#16293d";
+      banner.fillRect(0, 0, 432, 80);
+      banner.fillStyle = "#adf5bd";
+      banner.font = "bold 46px sans-serif";
+      const word = qs("#scrollWord").value + "   ";
+      const dx = Math.max(banner.measureText(word).width, 64);
+      mirrored.forEach((box, i) => {
+        banner.save();
+        banner.beginPath();
+        banner.rect(i * 144 + 1, 0, 142, 80);
+        banner.clip();
+        if (box.checked) {
+          banner.translate((2 * i + 1) * 144, 0);
+          banner.scale(-1, 1);
+        }
+        for (let x = -(+qs("#scrollStep").value % dx); x < 432; x += dx)
+          banner.fillText(word, x, 56);
+        banner.restore();
+      });
+    };
+    qs("#ledBanner").oninput = redraw;
+    redraw();
+    const probe = qs("#buttonProbe"),
+      label = qs("#pressLabel");
+    let at = null,
+      pending = null;
+    probe.style.touchAction = "none";
+    probe.onpointerdown = (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      probe.setPointerCapture(e.pointerId);
+      at = performance.now();
+    };
+    probe.onpointercancel = () => {
+      at = null;
+    };
+    probe.onpointerup = (e) => {
+      if (!e.isPrimary || at == null) return;
+      const ms = performance.now() - at;
+      at = null;
+      const pair = qs("#pairMs"),
+        long = qs("#longMs");
+      if (!pair.checkValidity() || !long.checkValidity())
+        return (label.textContent = "⚠ ms");
+      if (ms >= long.valueAsNumber) {
+        clearTimeout(pending);
+        pending = null;
+        label.textContent =
+          tr("Долгое", "Long") + " · " + Math.round(ms) + " ms";
+      } else if (pending !== null) {
+        clearTimeout(pending);
+        pending = null;
+        label.textContent = tr("Двойное", "Double");
+      } else {
+        label.textContent = "…";
+        pending = setTimeout(() => {
+          pending = null;
+          label.textContent = tr("Одиночное", "Single");
+        }, pair.valueAsNumber);
+      }
+    };
+    const ops = ["AND", "OR", "XOR", "NAND", "NOR", "XNOR"];
+    el.insertAdjacentHTML(
+      "beforeend",
+      `<details class="eng" id="gateGame"><summary>${tr("Угадайте логический элемент", "Find the hidden gate")}</summary><div class="wrap"><label>A <input id="bitA" type="checkbox"></label><label>B <input id="bitB" type="checkbox"></label>${button("readGate", tr("Измерить", "Read"))}<select id="gateGuess" aria-label="Gate">${ops.map((x) => "<option>" + x + "</option>").join("")}</select>${button("guessGate", tr("Ответить", "Guess"))}${button("resetGate", tr("Новая задача", "New round"))}</div><pre id="gateLog"></pre><output id="gateStatus"></output></details>
+   <details class="eng" id="reflex"><summary>${tr("Реакция на свет", "Light reaction time")}</summary><p>${tr("Нажмите при появлении сигнала. Результат включает задержки экрана и ввода.", "Press on the signal. Includes display and input latency.")}</p>${button("reflexStart", tr("Старт", "Start"))} ${button("reflexPress", tr("Нажать", "Press"))} <output id="reflexTime"></output></details>`,
+    );
+    let secret, rows;
+    function reset() {
+      rows = new Set();
+      secret = Math.floor(Math.random() * ops.length);
+      qs("#gateStatus").textContent = qs("#gateLog").textContent = "";
+    }
+    reset();
+    bind("#resetGate", reset);
+    bind("#readGate", () => {
+      const a = +qs("#bitA").checked,
+        b = +qs("#bitB").checked;
+      const y = [a & b, a | b, a ^ b][secret % 3] ^ +(secret >= 3);
+      rows.add(a + " " + b + " → " + y);
+      qs("#gateLog").textContent = [...rows].join("\n");
+    });
+    bind(
+      "#guessGate",
+      () =>
+        (qs("#gateStatus").textContent =
+          ops[secret] === qs("#gateGuess").value ? "✓" : "×"),
+    );
+    const start = qs("#reflexStart"),
+      press = qs("#reflexPress"),
+      result = qs("#reflexTime");
+    let timer, shown;
+    const clear = () => {
+      clearTimeout(timer);
+      press.disabled = true;
+      start.disabled = false;
+      press.classList.remove("accent");
+    };
+    clear();
+    start.onclick = () => {
+      start.disabled = true;
+      press.disabled = false;
+      shown = null;
+      result.textContent = "…";
+      timer = setTimeout(
+        () => {
+          if (!press.isConnected || !qs("#reflex").open) return clear();
+          shown = performance.now();
+          result.textContent = "● " + tr("Сигнал", "Go");
+          press.classList.add("accent");
+        },
+        800 + Math.random() * 2200,
+      );
+    };
+    press.onclick = () => {
+      result.textContent =
+        shown == null
+          ? tr("Фальстарт", "False start")
+          : Math.round(performance.now() - shown) + " ms";
+      clear();
+    };
+    qs("#reflex").ontoggle = (e) => {
+      if (!e.target.open) {
+        clear();
+        result.textContent = "";
+      }
+    };
+  }
+  return { truth, mount };
+})();
+if (typeof module !== "undefined") module.exports = LabExercises;
+
+// Teaching instruments share the existing electronics form and chart. Inputs
+// are ideal parameters, never specifications for a physical board.
+const StudioBench = (() => {
+  const format = (x) => String(+x.toPrecision(6));
+  const seq = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
+  const output = (
+    text,
+    series = [],
+    warn = false,
+    labels = [],
+    markers = [],
+  ) => ({ text: (warn ? "⚠ " : "") + text, series, warn, labels, markers });
+  const int = (s, v, min = 0, max = 65535) => [s, v, min, max, "int"];
+  const input = (s, v, min = 0.000001, max = 1e9) => [s, v, min, max];
+  const count = (s, v, max) => int(s, v, 1, max);
+  const pad = (n, len = 8) => n.toString(2).padStart(len, "0");
+  const sum = (ar) => ar.reduce((a, b) => a + b, 0);
+  const check = (ok, message) => {
+    if (!ok) throw Error(message);
+  };
+  function experiments(t, G) {
+    const cases = {};
+    let group = t("Детали", "Components");
+    const add = (key, ru, en, fields, run) =>
+      (cases[key] = { group, ru, en, fields, run });
+    const V = input("V", 5),
+      ohm = input("R Ω", 1000);
+    const palette = t(
+      "Чёрный,Коричневый,Красный,Оранжевый,Жёлтый,Зелёный,Синий,Фиолетовый,Серый,Белый",
+      "Black,Brown,Red,Orange,Yellow,Green,Blue,Violet,Grey,White",
+    ).split(",");
+    const bands = [
+      "#111",
+      "#974b22",
+      "#de2a28",
+      "#fb8810",
+      "#ffd427",
+      "#21ae63",
+      "#2d66b7",
+      "#9544a8",
+      "#777",
+      "#fff",
+    ];
+    add(
+      "bands",
+      "Резистор · четыре полосы",
+      "Four-band resistor",
+      [
+        ["I", palette.slice(1)],
+        ["II", palette],
+        ["×", palette],
+        ["± %", [5, 10, 1, 2]],
+      ],
+      (a, b, c, p) => {
+        const digits = [a, b, c].map((x) => palette.indexOf(x));
+        const r = (digits[0] * 10 + digits[1]) * 10 ** digits[2];
+        return {
+          ...output(
+            format(r) +
+              " Ω ± " +
+              p +
+              "% · " +
+              format(r * (1 - p / 100)) +
+              "…" +
+              format(r * (1 + p / 100)) +
+              " Ω",
+          ),
+          bands: [
+            ...digits.map((v) => bands[v]),
+            { 1: bands[1], 2: bands[2], 5: "#c69437", 10: "#bcbfc2" }[p],
+          ],
+        };
+      },
+    );
+    add(
+      "capCode",
+      "Код на конденсаторе",
+      "Capacitor marking",
+      [
+        int(t("Код", "Code"), 104, 100, 999),
+        [t("Ответ, нФ · 0 скрывает", "Answer nF · 0 hides"), 0],
+      ],
+      (code, answer) => {
+        check(
+          code % 10 < 8,
+          t(
+            "Для упражнения последний разряд от 0 до 7.",
+            "Use 0 to 7 in the last digit.",
+          ),
+        );
+        const base = Math.floor(code / 10),
+          pf = base * 10 ** (code % 10);
+        return answer
+          ? output(
+              base +
+                " × 10^" +
+                (code % 10) +
+                " pF = " +
+                pf +
+                " pF = " +
+                format(pf / 1000) +
+                " nF",
+              [],
+              answer !== pf / 1000,
+            )
+          : output(t("Укажите ёмкость в нФ.", "Enter capacitance in nF."));
+      },
+    );
+    add(
+      "series",
+      "Соседние номиналы E6, E12, E24",
+      "E6, E12, E24 neighbours",
+      [ohm, ["E", [12, 6, 24]]],
+      (r, e) => {
+        const base = [
+          10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47,
+          51, 56, 62, 68, 75, 82, 91, 100,
+        ].filter((_, i) => i % (24 / e) === 0);
+        const unit = 10 ** (Math.floor(Math.log10(r)) - 1);
+        const list = base.map((x) => +format(x * unit));
+        const lo = list.filter((x) => x <= r).at(-1),
+          hi = list.find((x) => x >= r);
+        return output(
+          "E" + e + " · " + format(lo) + " ≤ " + r + " ≤ " + format(hi) + " Ω",
+        );
+      },
+    );
+    add(
+      "pair",
+      "Пара резисторов из набора",
+      "Pair from stock",
+      [
+        ohm,
+        ...seq(5, (i) =>
+          input("R" + (i + 1) + " Ω", [120, 330, 470, 680, 1000][i]),
+        ),
+      ],
+      (target, ...stock) => {
+        const pairs = [];
+        for (let i = 0; i < stock.length; i++)
+          for (let j = i + 1; j < stock.length; j++) {
+            const a = stock[i],
+              b = stock[j];
+            for (const [op, r] of [
+              [" + ", a + b],
+              [" ∥ ", (a * b) / (a + b)],
+            ])
+              pairs.push({ a, b, op, r, delta: Math.abs(r - target) });
+          }
+        const { a, b, op, r } = pairs.sort((x, y) => x.delta - y.delta)[0];
+        return output(
+          a +
+            op +
+            b +
+            " = " +
+            format(r) +
+            " Ω · Δ " +
+            format((r / target - 1) * 100) +
+            "%",
+        );
+      },
+    );
+    add(
+      "divide",
+      "Делитель с нагрузкой",
+      "Loaded divider",
+      [V, input("R₁ Ω", 1000), input("R₂ Ω", 1000), input("R load Ω", 1000)],
+      (v, a, b, load) => {
+        const r = (b * load) / (b + load),
+          u = (v * b) / (a + b),
+          active = (v * r) / (a + r);
+        return output(
+          format(u) +
+            " V → " +
+            format(active) +
+            " V · Δ " +
+            format((active / u - 1) * 100) +
+            "%",
+          [
+            [0, u],
+            [0, active],
+          ],
+          false,
+          ["0", v + " V"],
+        );
+      },
+    );
+    add(
+      "diode",
+      "Диод · рабочая точка и катод",
+      "Diode · working point and cathode",
+      [
+        V,
+        ohm,
+        input("Vf", 0.7),
+        input("Rd Ω", 10),
+        [t("Развернуть", "Reverse"), false],
+      ],
+      (v, r, vf, rd, reverse) => {
+        const i = reverse ? 0 : Math.max(0, (v - vf) / (r + rd)),
+          ud = v - i * r;
+        const shape = seq(101, (k) =>
+          reverse ? 0 : Math.max(0, ((k * v) / 100 - vf) / rd) * 1000,
+        );
+        return output(
+          (reverse ? "(+) ─|◀─ (−)" : "(+) ─▶|─ (−)") +
+            " · " +
+            t("полоса | у катода", "stripe | at cathode") +
+            "\nU = " +
+            format(reverse ? -ud : ud) +
+            " V · I = " +
+            format(1000 * i) +
+            " mA · " +
+            t("Линейная модель без пробоя", "Linear model without breakdown"),
+          [shape, seq(101, (k) => (((1 - k / 100) * v) / r) * 1000)],
+          false,
+          ["0", format(reverse ? -v : v) + " V"],
+          [ud / v],
+        );
+      },
+    );
+    add(
+      "coil",
+      "Ток катушки RL",
+      "RL current step",
+      [V, ohm, input("L mH", 100)],
+      (v, r, l) =>
+        output(
+          "τ = " +
+            format(l / r) +
+            " ms · I∞ = " +
+            format((v / r) * 1000) +
+            " mA",
+          [seq(101, (k) => (v / r) * (1 - Math.exp(-k / 20)) * 1000)],
+          false,
+          ["0", format((5 * l) / r) + " ms"],
+          [0.2],
+        ),
+    );
+    group = t("Энергия", "Energy");
+    add(
+      "battery",
+      "Ватты и старение батареи",
+      "Watt-hours and ageing",
+      [
+        input("A · mAh", 1800),
+        input("A · V", 3.7),
+        input("B · mAh", 3000),
+        input("B · V", 1.2),
+        input("W", 0.4),
+        input(t("Потеря %", "Loss %"), 15, 0, 100),
+      ],
+      (a, b, c, d, w, loss) =>
+        output(
+          [a * b, c * d]
+            .map(
+              (q, i) =>
+                (i ? "B" : "A") +
+                " · " +
+                format(q / 1000) +
+                " Wh · " +
+                format(q / 1000 / w) +
+                " h → " +
+                format((q / 1000 / w) * (1 - loss / 100)) +
+                " h",
+            )
+            .join("\n"),
+        ),
+    );
+    add(
+      "sag",
+      "Просадка батареи под нагрузкой",
+      "Battery voltage sag",
+      [V, input("R Ω", 0.25), input("I max A", 3), input("V min", 4.5)],
+      (v, r, i, min) => {
+        const threshold = (v - min) / r;
+        return output(
+          "U = " +
+            format(v - r * i) +
+            " V · I (V min) = " +
+            format(Math.max(0, threshold)) +
+            " A",
+          [
+            [v, v - r * i],
+            [min, min],
+          ],
+          v - r * i < min,
+          ["0", i + " A"],
+          threshold >= 0 && threshold <= i ? [threshold / i] : [],
+        );
+      },
+    );
+    add(
+      "sleep",
+      "Сон, пробуждение и отправка",
+      "Sleep, boot and transmit",
+      [
+        input("mAh", 2000),
+        input("Δt s", 60),
+        input("Sleep µA", 30, 0),
+        input("LED mA", 0.2, 0),
+        input("DC mA", 0.15, 0),
+        input("Boot ms", 240),
+        input("Boot mA", 40),
+        input("TX ms", 30),
+        input("TX mA", 140),
+        count("TX ×", 2, 100),
+        input(t("Цель, дни", "Target days"), 180),
+      ],
+      (q, period, sleep, led, dc, bootMs, bootI, txMs, txI, n, days) => {
+        const idle = sleep / 1000 + led + dc,
+          busy = (bootMs + n * txMs) / 1000;
+        check(
+          busy <= period,
+          t("Увеличьте период опроса.", "Increase sampling period."),
+        );
+        const charges = [
+          idle * (period - busy),
+          (bootMs * bootI) / 1000,
+          (n * txMs * txI) / 1000,
+        ];
+        const max = q / (days * 24),
+          extra = charges[1] + charges[2] - idle * busy;
+        check(
+          extra > 0,
+          t(
+            "Рабочий ток должен превышать ток сна.",
+            "Active current must exceed idle current.",
+          ),
+        );
+        return output(
+          "Sleep " +
+            format(idle) +
+            " mA · " +
+            charges
+              .map(
+                (x, j) =>
+                  ["☾", "Boot", "TX ×" + n][j] + " " + format(x / 3.6) + " µAh",
+              )
+              .join(" · ") +
+            "\n" +
+            format((q * period) / sum(charges) / 24) +
+            " d · " +
+            t("Для цели период ≥ ", "Target interval ≥ ") +
+            (max > idle
+              ? format(Math.max(busy, extra / (max - idle))) + " s"
+              : t("недостижимо", "unreachable")),
+          [],
+          max <= idle || sum(charges) > max * period,
+        );
+      },
+    );
+    add(
+      "retry",
+      "Потеря связи с лабораторией",
+      "Lab connection lost",
+      [
+        count("Offline s", 300),
+        input("TX s", 0.1),
+        input("TX mA", 100),
+        input("Idle mA", 1, 0),
+        input("Pause A s", 0.5),
+        input("Pause B s", 10),
+      ],
+      (duration, tx, i, idle, ...pauses) =>
+        output(
+          pauses
+            .map((s, j) => {
+              const period = s + tx,
+                n = Math.floor(duration / period),
+                active = n * tx + Math.min(tx, duration - n * period);
+              return (
+                (j ? "B" : "A") +
+                " · TX ×" +
+                Math.ceil(duration / period) +
+                " · " +
+                format((active * i + (duration - active) * idle) / 3600) +
+                " mAh"
+              );
+            })
+            .join("\n"),
+        ),
+    );
+    group = t("Память", "Memory");
+    add(
+      "wear",
+      "Ресурс записи настроек",
+      "Settings endurance",
+      [
+        count(t("Ресурс, циклы", "Cycles"), 100000, 1e8),
+        count(t("Записей в день", "Writes/day"), 600, 1e8),
+        ...seq(4, (i) => int("#" + (i + 1), [1, 1, 2, 2][i])),
+      ],
+      (cycles, writes, ...values) => {
+        const changed = values.filter(
+          (v, i) => i === 0 || v !== values[i - 1],
+        ).length;
+        return output(
+          t(
+            "Одна ячейка без выравнивания износа",
+            "One cell without wear levelling",
+          ) +
+            "\n" +
+            values.length +
+            " → " +
+            changed +
+            " · " +
+            format(cycles / writes) +
+            " d → " +
+            format(((cycles / writes) * values.length) / changed) +
+            " d",
+        );
+      },
+    );
+    add(
+      "byteOrder",
+      "Порядок байтов и знак",
+      "Byte order and sign",
+      [int("A", 255, 0, 255), int("B", 246, 0, 255), input("°C / bit", 0.1)],
+      (a, b, k) =>
+        output(
+          [
+            [a, b],
+            [b, a],
+          ]
+            .map(([hi, lo], i) => {
+              const val = hi * 256 + lo;
+              return (
+                (i ? "LE" : "BE") +
+                " · MSB [" +
+                pad(hi) +
+                "] " +
+                pad(lo) +
+                " · u16 " +
+                val +
+                " · i16 " +
+                ((val << 16) >> 16) +
+                " · " +
+                format(((val << 16) >> 16) * k) +
+                " °C"
+              );
+            })
+            .join("\n"),
+        ),
+    );
+    add(
+      "alignment",
+      "Выравнивание полей C",
+      "C layout",
+      [
+        ...seq(4, (i) => [
+          "#" + (i + 1) + " B",
+          i % 2 ? [4, 2, 1, 8] : [1, 2, 4, 8],
+        ]),
+        ["max align", [4, 8, 2, 1]],
+      ],
+      (a, b, c, d, max) => {
+        const fields = [a, b, c, d];
+        function layout(list) {
+          let size = 0,
+            line = "";
+          for (const x of [...list, 0]) {
+            const align = Math.min(max, x || Math.max(...list)),
+              padding = (align - (size % align)) % align;
+            size += padding + x;
+            line += "·".repeat(padding) + "█".repeat(x);
+          }
+          return list.join("+") + " B → " + size + " B\n" + line;
+        }
+        return output(
+          layout(fields) +
+            "\n" +
+            layout(fields.sort((a, b) => b - a)) +
+            "\n" +
+            t(
+              "· зазор, модель естественного выравнивания",
+              "· padding, natural alignment model",
+            ),
+        );
+      },
+    );
+    add(
+      "overflow",
+      "Переполнение без знака",
+      "Unsigned overflow",
+      [int("A", 250, 0, 65535), int("B", 15, 0, 65535), ["bit", [8, 16]]],
+      (a, b, bits) => {
+        const v = a + b,
+          n = 2 ** bits;
+        return output(
+          "A + B = " +
+            v +
+            " → " +
+            (v % n) +
+            "\n" +
+            t("Отброшено", "Discarded") +
+            " [" +
+            pad(Math.floor(v / n), 1) +
+            "] · " +
+            pad(v % n, bits),
+          [],
+          v >= n,
+        );
+      },
+    );
+    add(
+      "journal",
+      "Когда заполнится журнал",
+      "Journal capacity",
+      [
+        count(t("Объём, КиБ", "Space KiB"), 1024, 1e8),
+        count(t("Запись, байт", "Record B"), 32, 1e8),
+        input("Hz", 50),
+        int(t("Заголовок, байт", "Header B"), 64, 0, 1e8),
+      ],
+      (k, b, hz, header) => {
+        const n = Math.floor((k * 1024 - header) / b);
+        check(n > 0, t("Нет места для записи.", "No room for a record."));
+        return output(
+          n +
+            " × " +
+            b +
+            " B · " +
+            t(
+              "Первая перезапись при старте в t = 0",
+              "First overwrite when starting at t = 0",
+            ) +
+            "\n" +
+            format(n / hz) +
+            " s · " +
+            format(n / hz / 3600) +
+            " h",
+        );
+      },
+    );
+    add(
+      "ring",
+      "Кольцевой буфер",
+      "Ring buffer",
+      [count("N", 5, 16), ["Step", 7, 0, 100, "range"]],
+      (n, step) => {
+        const cells = seq(n, (i) =>
+          i >= step ? "–" : 1 + i + n * Math.floor((step - 1 - i) / n),
+        );
+        return output(
+          cells.map((v, i) => (i === step % n ? "[" + v + "]" : v)).join(" ") +
+            "\n" +
+            t("Начало", "Read") +
+            " #" +
+            (Math.max(0, step - n) % n) +
+            " · " +
+            t("Запись", "Write") +
+            " #" +
+            (step % n) +
+            " · " +
+            t("Вытеснение", "Overwrite") +
+            " " +
+            cells[step % n],
+        );
+      },
+    );
+    add(
+      "heap",
+      "Свободные участки кучи",
+      "Heap fragmentation",
+      [
+        ...seq(4, (i) => count("#" + (i + 1) + " B", 32 * (i + 1))),
+        ...seq(4, (i) => ["Free #" + (i + 1), i % 2 === 0]),
+        count("Request B", 100),
+      ],
+      (...args) => {
+        let block = 0,
+          total = 0,
+          max = 0;
+        const map = args.slice(0, 4).map((n, i) => {
+          const free = args[i + 4];
+          block = free ? block + n : 0;
+          total += free ? n : 0;
+          max = Math.max(block, max);
+          return (free ? "□ " : "■ ") + n;
+        });
+        return output(
+          map.join(" · ") +
+            "\nΣ " +
+            total +
+            " B · max " +
+            max +
+            " B · " +
+            args[8] +
+            " B " +
+            (max >= args[8] ? "✓" : "×"),
+          [],
+          max < args[8],
+        );
+      },
+    );
+    add(
+      "stack",
+      "Стек вложенных вызовов",
+      "Call stack",
+      [
+        count("Stack B", 2048),
+        count("Main B", 256),
+        count("Frame B", 224),
+        ["Depth", 9, 1, 20, "range"],
+      ],
+      (max, base, cost, n) => {
+        const first = Math.floor((max - base) / cost) + 1;
+        return output(
+          "Main → " +
+            seq(n, (i) =>
+              i + 1 >= first ? "×" + (i + 1) : String(i + 1),
+            ).join(" → ") +
+            "\n" +
+            (base + cost * n) +
+            " / " +
+            max +
+            " B · " +
+            t("Первое превышение", "First overrun") +
+            " #" +
+            Math.max(0, first),
+          [seq(n + 1, (i) => base + cost * i), [max, max]],
+          first <= n,
+        );
+      },
+    );
+    group = t("Время в Flow", "Flow timing");
+    add(
+      "wrap",
+      "Переполнение millis()",
+      "millis() rollover",
+      [
+        count(t("До нуля, мс", "Before wrap, ms"), 5, 60000),
+        count(t("Задержка, мс", "Delay, ms"), 10, 60000),
+      ],
+      (before, delay) => {
+        const p = G.make("dev", ["button", "hold", "led"]),
+          mem = { 1: { pressed: true } };
+        p.nodes[1].value = delay;
+        const start = 2 ** 32 - before;
+        const times = [0, delay - 1, delay, delay + 1];
+        const states = times.map((dt, i) => {
+          mem[1].pressed = i === 0;
+          return G.run(p, mem, start + dt)[3].y;
+        });
+        const events = states.filter((v, i) => !v && states[i - 1]).length;
+        return output(
+          "Button → Hold → LED · " +
+            start +
+            " → " +
+            ((start + delay) >>> 0) +
+            " ms\n" +
+            events +
+            " × OFF · Δt " +
+            delay +
+            " ms",
+          [states],
+          events !== 1,
+          times.map((v) => "+" + v),
+        );
+      },
+    );
+    add(
+      "tie",
+      "Событие и таймер одновременно",
+      "Edge and timer collision",
+      [[t("Сначала таймер", "Timer first"), false]],
+      (timer) => {
+        const p = G.make("dev", ["button", "eventState", "debug"]),
+          mem = { 1: { pressed: false } };
+        p.nodes[1].timerFirst = timer;
+        G.run(p, mem, 0);
+        mem[1].pressed = true;
+        const wait = p.nodes[1].states[0][0];
+        return output(
+          "0 → " +
+            G.run(p, mem, wait)[2].y +
+            " · t = " +
+            wait +
+            " ms · " +
+            (timer ? "timer > button" : "button > timer"),
+        );
+      },
+    );
+    add(
+      "blocked",
+      "Пропуски опроса",
+      "Blocked polling",
+      [
+        count("Δt ms", 10),
+        int("Start ms", 18, 0, 60000),
+        count("Block ms", 30, 60000),
+      ],
+      (period, start, length) => {
+        const from = Math.ceil(start / period),
+          to = Math.ceil((start + length) / period);
+        const first = Math.max(from - 2, 0);
+        const status = seq(
+          Math.min(to - first + 2, 120),
+          (i) => +(i + first < from || i + first >= to),
+        );
+        return output(
+          t("Пропущено", "Missed") +
+            " ×" +
+            (to - from) +
+            (to > from
+              ? " · " + from * period + "…" + (to - 1) * period + " ms"
+              : "") +
+            "\n" +
+            t(
+              "1 — опрос, 0 — пропуск, до 120 точек",
+              "1 sampled, 0 missed, up to 120 points",
+            ),
+          [status],
+          to > from,
+          [
+            first * period + " ms",
+            (first + status.length - 1) * period + " ms",
+          ],
+        );
+      },
+    );
+    add(
+      "coincide",
+      "Совпадение таймеров",
+      "Synchronized timers",
+      [count("A ms", 100), count("B ms", 60), count("C ms", 250)],
+      (a, b, c) => {
+        const gcd = (x, y) => (y ? gcd(y, x % y) : x),
+          lcm = (x, y) => (x / gcd(x, y)) * y;
+        const next = lcm(lcm(a, b), c);
+        return output(
+          "Δt = " +
+            next +
+            " ms · A ×" +
+            next / a +
+            " · B ×" +
+            next / b +
+            " · C ×" +
+            next / c,
+        );
+      },
+    );
+    add(
+      "duty",
+      "Заполнение импульса и такты",
+      "Duty cycle and clock ticks",
+      [input("MHz", 80), input("T µs", 1000), input("ON µs", 200, 0)],
+      (mhz, T, on) => {
+        check(on <= T, "ON ≤ T");
+        return output(
+          "D = " +
+            format((100 * on) / T) +
+            "% · ON " +
+            format(mhz * on) +
+            " / T " +
+            format(mhz * T) +
+            " ticks · " +
+            format(1e6 / T) +
+            " Hz",
+          [seq(201, (i) => +(i / 200 < on / T))],
+          false,
+          ["0", T + " µs"],
+          [on / T],
+        );
+      },
+    );
+    add(
+      "drift",
+      "Дрейф двух часов",
+      "Clock drift",
+      [
+        input("A ppm", 20, -10000, 10000),
+        input("B ppm", -10, -10000, 10000),
+        input("h", 24),
+      ],
+      (a, b, h) =>
+        output(
+          "A − B = " + format((a - b) * h * 0.0036) + " s",
+          [
+            [0, a * h * 0.0036],
+            [0, b * h * 0.0036],
+          ],
+          false,
+          ["0", h + " h"],
+        ),
+    );
+    const register = (section) => (key, ru, en, fields, run) => {
+      if (cases[key]) throw Error(key);
+      cases[key] = { group: section, ru, en, fields, run };
+    };
+    const env = {
+      t,
+      G,
+      register,
+      format,
+      seq,
+      output,
+      int,
+      input,
+      count,
+      pad,
+      sum,
+      check,
+    };
+    (typeof SignalBench === "undefined"
+      ? require("./benchSignals")
+      : SignalBench)(env);
+    (typeof MeterBench === "undefined"
+      ? require("./benchMeasures")
+      : MeterBench)(env);
+    return cases;
+  }
+  return { experiments };
+})();
+if (typeof module !== "undefined") module.exports = StudioBench;
+
 // Ideal components. Limits are user-entered datasheet values. None of these
 // estimates certify wiring, allowable currents or a real power supply.
 const Electronics = (() => {
@@ -14320,7 +16863,7 @@ const Electronics = (() => {
         "RC · заряд и разряд",
         "RC · charge and discharge",
         ["R Ω", 1000, 1, 10000, "range"],
-        ["C μF", 100, 1, 1000, "range"],
+        ["C", 100, 1, 1000, "range"],
         ["V", 3, pos],
         ["ms", 100],
       ],
@@ -14328,7 +16871,7 @@ const Electronics = (() => {
         "Фильтр нижних частот",
         "Low-pass filter",
         ["R Ω", 1000, pos],
-        ["C μF", 1, pos],
+        ["C", 1, pos],
         ["Hz", 100, pos],
         ["f = fc", true],
       ],
@@ -14481,50 +17024,109 @@ const Electronics = (() => {
         ["OSF", true],
       ],
     };
+    const extra = StudioBench.experiments(tr, Graph);
+    const groups = new Map([[tr("Основы", "Basics"), Object.keys(cases)]]);
+    for (const [key, c] of Object.entries(extra)) {
+      if (!groups.has(c.group)) groups.set(c.group, []);
+      groups.get(c.group).push(key);
+      cases[key] = [c.ru, c.en, ...c.fields];
+    }
     place.insertAdjacentHTML(
       "afterbegin",
       `<details class="eng" id="electronicsLab"><summary>${tr("Опыты · сигналы, питание, шины", "Experiments · signals, power, buses")}</summary>
     <p>${tr("Идеальные модели. Все паспортные значения замените своими. Для отключения R2 или R3 задайте ноль.", "Ideal models. Replace all example ratings with datasheet values. Set R2 or R3 to zero to disconnect.")}</p>
-    <select id="eeTopic" aria-label="Lab">${Object.entries(cases)
-      .map(([k, [ru, en]]) => `<option value="${k}">${tr(ru, en)}</option>`)
-      .join("")}</select>
-    <div class="wrap" id="eeFields"></div><pre id="eeResult" role="status"></pre><div style="max-width:620px" id="eeGraph"></div></details>`,
+    <select id="eeTopic" aria-label="Lab">${Array.from(groups, ([name, keys]) => `<optgroup label="${esc(name)}">${keys.map((k) => `<option value="${k}">${esc(tr(cases[k][0], cases[k][1]))}</option>`).join("")}</optgroup>`).join("")}</select>
+    <div class="wrap" id="eeFields"></div>
+    <div id="eeCap" hidden>
+      <label>${tr("Единица ёмкости", "Capacitance unit")} <select id="eeUnit">
+        <option value="1">${tr("мкФ", "µF")}</option><option value="1000">${tr("мФ", "mF")}</option><option value="0.001">${tr("нФ", "nF")}</option>
+      </select></label>
+      <span id="eeScale" role="status"></span>
+      <button type="button" id="eeUndo" hidden>${tr("Отменить смену единицы", "Undo unit change")}</button>
+    </div>
+    <pre id="eeResult" role="status"></pre><div style="max-width:620px" id="eeGraph"></div></details>`,
     );
     const picker = qs("#eeTopic"),
       fields = qs("#eeFields"),
       out = qs("#eeResult"),
       plot = qs("#eeGraph");
+    const cap = qs("#eeCap"),
+      unit = qs("#eeUnit"),
+      undo = qs("#eeUndo"),
+      scale = qs("#eeScale");
+    let last = 1,
+      previous = 1;
+    unit.onchange = () => {
+      previous = last;
+      last = +unit.value;
+      const ratio = last / previous;
+      scale.textContent =
+        "⚠ C " + (ratio > 1 ? "× " + fmt(ratio) : "÷ " + fmt(1 / ratio));
+      undo.hidden = false;
+      draw();
+    };
+    undo.onclick = () => {
+      last = previous;
+      unit.value = String(previous);
+      scale.textContent = "";
+      undo.hidden = true;
+      draw();
+    };
     function draw() {
       const key = picker.value,
         defs = cases[key].slice(2);
       try {
         const args = all("input,select", fields).map((el, j) => {
           if (el.type === "checkbox") return el.checked;
+          if (el.tagName === "INPUT" && el.type === "text") return el.value;
           if (el.tagName === "SELECT") return defs[j][1][el.selectedIndex];
           check(el.checkValidity(), defs[j][0] + " · " + el.min + "…" + el.max);
           if (el.type === "range") el.nextElementSibling.textContent = el.value;
           return el.valueAsNumber;
         });
-        const { text, series, warn, labels, markers } = model(
-          key,
-          args,
-          secret,
-        );
+        if (!cap.hidden) args[1] *= last;
+        const { text, series, warn, labels, markers, bands, swatches } = extra[
+          key
+        ]
+          ? extra[key].run(...args)
+          : model(key, args, secret);
         out.textContent = text;
         plot.innerHTML = series.length
           ? graph(series, warn, labels, markers)
           : "";
+        if (swatches) {
+          const colors = document.createElement("div");
+          colors.style.display = "grid";
+          colors.style.gridTemplateColumns =
+            "repeat(" + Math.min(12, swatches.length) + ",1fr)";
+          for (const value of swatches) {
+            const chip = document.createElement("span");
+            chip.style.backgroundColor = value;
+            chip.style.height = "2rem";
+            chip.title = value;
+            colors.append(chip);
+          }
+          plot.append(colors);
+        }
+        if (bands) {
+          plot.innerHTML = `<svg viewBox="0 0 340 88" role="img" aria-label="${esc(text)}"><path stroke="#849498" stroke-width="5" d="M0 44h340"/><rect x="36" y="10" width="268" height="68" rx="26" fill="#e4c089"/>${bands.map((color, k) => `<path d="M${[80, 118, 156, 254][k]} 10v68" stroke="${color}" stroke-width="20"/>`).join("")}</svg>`;
+        }
       } catch (e) {
         out.textContent = e.message;
         plot.replaceChildren();
       }
     }
     function load() {
+      cap.hidden = !(picker.value === "filter" || picker.value === "rc");
+      unit.value = "1";
+      last = previous = 1;
+      undo.hidden = true;
+      scale.textContent = "";
       fields.innerHTML = cases[picker.value]
         .slice(2)
         .map(
           ([label, val, min = 0, max = 1e6, type]) =>
-            `<label>${label} ${Array.isArray(val) ? "<select>" + val.map((x) => "<option>" + x + "</option>").join("") + "</select>" : typeof val === "boolean" ? '<input type="checkbox" ' + (val ? "checked" : "") + ">" : `<input required type="${type === "range" ? "range" : "number"}" min="${min}" max="${max}" step="${type ? 1 : "any"}" value="${val}">${type === "range" ? "<output></output>" : ""}`}</label>`,
+            `<label>${label} ${typeof val === "string" ? `<input type="text" required maxlength="1024" value="${esc(val)}">` : Array.isArray(val) ? "<select>" + val.map((x) => "<option>" + x + "</option>").join("") + "</select>" : typeof val === "boolean" ? '<input type="checkbox" ' + (val ? "checked" : "") + ">" : `<input required type="${type === "range" ? "range" : "number"}" min="${min}" max="${max}" step="${type ? 1 : "any"}" value="${val}">${type === "range" ? "<output></output>" : ""}`}</label>`,
         )
         .join("");
       draw();
@@ -16871,15 +19473,23 @@ ${events.map((e) => "    {" + e.hz + "," + e.delay + "}").join(",\n")}
     popup(
       tr("Спрайты и звук", "Sprites and audio"),
       `<div class="experiment" id="spriteStudio">
-    <div class="wrap"><canvas width="256" height="256" id="paint07"></canvas><canvas width="112" height="112" id="spritePreview"></canvas></div>
+    <div class="wrap"><canvas width="256" height="256" id="paint07"></canvas><canvas width="112" height="112" id="spritePreview"></canvas><label>8×8 <canvas id="spriteTiny" width="8" height="8" style="width:8px;height:8px"></canvas></label></div>
+    <details><summary>${tr("Проверка границ 320×240", "320×240 field check")}</summary>
+    <div class="wrap"><label>X <input id="spriteX" type="number" min="-8" max="320" value="0"></label><label>Y <input id="spriteY" type="number" min="-8" max="240" value="0"></label></div><pre id="spriteBounds"></pre></details>
     <div class="wrap"><label>${tr("Кадр", "Frame")} <select id="spriteFrame"></select></label>
     <label>ms <input type="number" id="frameTime" min="20" max="2000"></label>
     ${button("spriteAdd", tr("Копия +", "Duplicate +"))}${button("spriteDrop", "−")}${button("spritePlay", "▶ / ■")}</div>
     <output id="spriteTime"></output>
+    <details id="rotationDemo"><summary>${tr("Вращение и фон", "Rotation and parallax")}</summary>
+    <label>X<input id="pivotX" type="range" min="0" max="8" step=".5" value="4"></label>
+    <label>Y<input id="pivotY" type="range" min="0" max="8" step=".5" value="4"></label>
+    <label>°<input id="pivotAngle" type="range" min="0" max="360" value="30"></label>
+    <label>${tr("Путь", "Travel")}<input id="demoScroll" type="range" min="0" max="360" value="0"></label>
+    <canvas width="400" height="190" id="pivotCanvas"></canvas></details>
     <details><summary>${tr("Связанные тайлы", "Linked tiles")}</summary>
     <p>${tr("Клик связывает клетку с выбранным кадром. Для независимого рисунка включите копирование.", "Click to link a cell to the selected frame. Check copy for an independent tile.")}</p>
     <label><input type="checkbox" id="detached07">${tr("Независимая копия", "Independent copy")}</label>
-    <canvas id="tiles07" width="384" height="192"></canvas><output id="tileRefs07"></output></details>
+    <canvas id="tiles07" width="384" height="192"></canvas><output id="tileRefs07"></output>${button("mergeTiles", tr("Связать одинаковые рисунки", "Link identical graphics"))} <output id="tileMatches"></output></details>
     <details><summary>${tr("Память, шрифт и шина", "Memory, font and bus")}</summary>
     <div id="frameParams" class="dual">
     <label>bits/px<select id="depth07"><option>1</option><option>4</option><option>8</option><option selected>16</option></select></label>
@@ -16942,7 +19552,82 @@ Score=BEST</textarea></label><output id="coverage07"></output>${button("saveFont
         }
       });
     }
+    const match = (tile) =>
+      frames.find((frame) =>
+        frame.rows.every((row, i) => tile.rows[i] === row),
+      );
+    bind("#mergeTiles", () => {
+      tiles.forEach((tile, i) => {
+        if (!frames.includes(tile)) tiles[i] = match(tile) ?? tile;
+      });
+      redraw();
+    });
+    function motion() {
+      const pen = qs("#pivotCanvas").getContext("2d");
+      const travel = +qs("#demoScroll").value;
+      pen.fillStyle = "#18374d";
+      pen.fillRect(0, 0, 400, 190);
+      for (const [depth, shade, y] of [
+        [0.2, "#376776", 60],
+        [0.5, "#4c95ad", 104],
+        [1, "#215662", 140],
+      ]) {
+        pen.fillStyle = shade;
+        for (let i = 0; i < 14; i++) {
+          const left = i * 64 - travel * depth;
+          pen.beginPath();
+          pen.moveTo(left, 190);
+          pen.lineTo(left + 45, y + (i % 3) * 8);
+          pen.lineTo(left + 90, 190);
+          pen.fill();
+        }
+      }
+      pen.save();
+      pen.translate(200, 95);
+      pen.rotate((+qs("#pivotAngle").value * Math.PI) / 180);
+      pen.translate(-8 * +qs("#pivotX").value, -8 * +qs("#pivotY").value);
+      pen.fillStyle = "#ffd771";
+      frames[index].rows.forEach((row, y) => {
+        for (let x = 0; x < 8; x++)
+          if (row & (128 >> x)) pen.fillRect(x * 8, y * 8, 8, 8);
+      });
+      pen.restore();
+      pen.beginPath();
+      pen.arc(200, 95, 3, 0, Math.PI * 2);
+      pen.fillStyle = "#e2436e";
+      pen.fill();
+    }
+    qs("#rotationDemo").oninput = motion;
+    function bounds() {
+      motion();
+      const x = qs("#spriteX").valueAsNumber,
+        y = qs("#spriteY").valueAsNumber;
+      const over = [];
+      if (!Number.isInteger(x) || !Number.isInteger(y))
+        return (qs("#spriteBounds").textContent = "—");
+      const c = qs("#spriteTiny").getContext("2d");
+      c.fillStyle = "#fff";
+      c.fillRect(0, 0, 8, 8);
+      c.fillStyle = "#000";
+      frames[index].rows.forEach((row, j) => {
+        for (let i = 0; i < 8; i++)
+          if (row & (128 >> i)) {
+            c.fillRect(i, j, 1, 1);
+            if (i + x < 0 || i + x >= 320 || j + y < 0 || j + y >= 240)
+              over.push(i + x + ", " + (j + y));
+          }
+      });
+      qs("#spriteBounds").textContent =
+        "#" + (index + 1) + " · " + (over.length ? over.join(" · ") : "✓");
+    }
+    qs("#spriteX").oninput = qs("#spriteY").oninput = bounds;
     function redraw() {
+      bounds();
+      const matches = tiles.filter(
+        (tile) => !frames.includes(tile) && match(tile),
+      ).length;
+      qs("#mergeTiles").disabled = !matches;
+      qs("#tileMatches").textContent = String(matches);
       draw(pane, frames[index]);
       draw(preview, frames[index]);
       tiles.forEach((f, i) =>
@@ -17154,24 +19839,85 @@ ${tr("Полный кадр без накладных расходов", "Full f
       `<div class="experiment">
     <p>${tr("Направьте первую посылку в станцию того же цвета и номера. Меняйте стрелки на развилках, затем отправьте. Ошибка возвращает в начало уровня.", "Route the first parcel to its matching station. Switch junctions, then dispatch. A mistake restarts this level.")}</p>
     <select id="postLevel" aria-label="Level">${levels.map((_, i) => `<option value="${i}">${tr("Уровень", "Level")} ${i + 1}</option>`).join("")}</select>
+    <label><input id="monoPost" type="checkbox"> ${tr("Без цвета · символы направлений", "Monochrome · route symbols")}</label>
+    <div class="wrap"><label>${tr("Код старта", "Start code")} <input id="postCode" size="8" maxlength="6"></label>${button("restorePost", tr("Применить код", "Apply code"))}</div>
     <canvas id="mail07" width="500" height="260"></canvas>
     <div class="wrap">${[1, 2, 3].map((i) => button("branch" + i, "")).join("")}${button("dispatch07", tr("Отправить", "Dispatch"), "accent")}</div>
-    <output id="mailResult"></output></div>`,
+    <output id="mailResult"></output>
+    <label><input id="duoMail" type="checkbox">${tr("Вдвоём по очереди", "Take turns")}</label>
+    <output id="mailTurn"></output>
+    <p>${tr("Одной кнопкой. Короткое нажатие выбирает следующую станцию, удержание от 500 мс отправляет.", "One button. Tap to select the next station or hold for at least 500 ms to dispatch.")}</p>
+    ${button("oneMail", tr("Выбор / отправка", "Choose / send"))}
+    <details><summary>${tr("Своя задача", "Custom puzzle")}</summary>
+    <label>${tr("Станции по порядку, цифры 1–4", "Stations in order, digits 1–4")} <input maxlength="6" value="123" id="mailGoal"></label>
+    <label>${tr("Запись ходов, 1–4", "Recorded moves, 1–4")}<input id="mailTape" maxlength="64" value="123"></label>
+    ${button("checkMail", tr("Проверить ходы", "Test moves"))}${button("playMail", tr("Играть задачу", "Play puzzle"))}
+    <output id="mailCheck"></output></details></div>`,
     );
     const c = qs("#mail07").getContext("2d"),
       colors = ["#ffc368", "#7dd8bf", "#f48f94", "#91beff"];
     const bits = [0, 0, 0];
     let delivered = 0;
-    const letters = () => levels[+qs("#postLevel").value];
+    let custom = null,
+      turn = 0;
+    const letters = () => custom || levels[+qs("#postLevel").value];
+    const moves = () => qs("#mailGoal").value;
+    bind("#checkMail", () => {
+      const target = moves(),
+        history = qs("#mailTape").value;
+      if (!/^[1-4]{1,6}$/.test(target) || !/^[1-4]{1,64}$/.test(history))
+        return (qs("#mailCheck").textContent = "× 1…4");
+      let count = 0;
+      for (const step of history) {
+        count = step === target[count] ? count + 1 : 0;
+        if (count === target.length) break;
+      }
+      qs("#mailCheck").textContent =
+        (count === target.length ? "✓ " : "× ") + count + " / " + target.length;
+    });
+    bind("#playMail", () => {
+      if (!/^[1-4]{1,6}$/.test(moves()))
+        return (qs("#mailCheck").textContent = "× 1…4");
+      custom = [...moves()].map((s) => +s - 1);
+      bits.fill(0);
+      qs("#mailTape").value = "";
+      qs("#mailCheck").textContent = "";
+      delivered = turn = 0;
+      qs("#mailResult").textContent = "";
+      draw();
+    });
+    qs("#duoMail").onchange = draw;
+    const single = qs("#oneMail");
+    single.style.touchAction = "none";
+    let down = null;
+    single.onpointerdown = (e) => {
+      if (e.isPrimary && e.button === 0) {
+        down = performance.now();
+        single.setPointerCapture(e.pointerId);
+      }
+    };
+    single.onpointercancel = () => {
+      down = null;
+    };
+    single.onpointerup = (e) => {
+      if (!e.isPrimary || down === null) return;
+      const hold = performance.now() - down;
+      down = null;
+      if (hold >= 500) return qs("#dispatch07").click();
+      const n = (destination(bits) + 1) % 4;
+      bits[0] = n >> 1;
+      bits[1 + bits[0]] = n & 1;
+      draw();
+    };
     function draw() {
       c.fillStyle = "#112e40";
       c.fillRect(0, 0, 500, 260);
       c.font = "bold 17px sans-serif";
       const parcel = (color, x, y) => {
-        c.fillStyle = colors[color];
+        c.fillStyle = qs("#monoPost").checked ? "#fff" : colors[color];
         c.fillRect(x - 18, y - 17, 36, 34);
         c.fillStyle = "#112e40";
-        c.fillText(color + 1, x - 5, y + 6);
+        c.fillText("●▲■◆"[color] + (color + 1), x - 14, y + 6);
       };
       letters()
         .slice(delivered)
@@ -17202,6 +19948,19 @@ ${tr("Полный кадр без накладных расходов", "Full f
         qs("#branch" + (i + 1)).textContent = "ABC"[i] + (b ? " ↘" : " ↙");
       });
       qs("#dispatch07").disabled = delivered === letters().length;
+      single.disabled = delivered === letters().length;
+      qs("#mailTurn").textContent = qs("#duoMail").checked
+        ? (single.disabled
+            ? tr("Финиш", "Finish")
+            : tr("Игрок ", "Player ") + (1 + (turn % 2))) +
+          " · " +
+          delivered +
+          " / " +
+          letters().length
+        : "";
+      qs("#postCode").value = custom
+        ? ""
+        : "P" + (+qs("#postLevel").value + 1) + "-" + bits.join("");
     }
     bits.forEach((_, i) =>
       bind("#branch" + (i + 1), () => {
@@ -17209,7 +19968,19 @@ ${tr("Полный кадр без накладных расходов", "Full f
         draw();
       }),
     );
+    qs("#monoPost").onchange = draw;
+    bind("#restorePost", () => {
+      const m = /^P([1-5])-([01]{3})$/.exec(
+        qs("#postCode").value.trim().toUpperCase(),
+      );
+      if (!m) return (qs("#mailResult").textContent = "P1-000 … P5-111");
+      qs("#postLevel").value = String(+m[1] - 1);
+      bits.splice(0, 3, ...m[2].split("").map(Number));
+      qs("#postLevel").onchange();
+    });
     qs("#postLevel").onchange = () => {
+      custom = null;
+      turn = 0;
       delivered = 0;
       qs("#mailResult").textContent = "";
       draw();
@@ -17217,6 +19988,11 @@ ${tr("Полный кадр без накладных расходов", "Full f
     bind("#dispatch07", () => {
       const valid = destination(bits) === letters()[delivered];
       delivered = valid ? delivered + 1 : 0;
+      turn++;
+      qs("#mailTape").value = (
+        qs("#mailTape").value +
+        (1 + destination(bits))
+      ).slice(-64);
       qs("#mailResult").textContent =
         (valid ? "✓ " : "× ") + delivered + " / " + letters().length;
       draw();
@@ -18023,6 +20799,482 @@ function restoreWorkspace(raw) {
   if (location.hash === "#Home") route();
   else location.hash = "Home";
 }
+
+// Fit checks use the dimensions of the open enclosure, in millimetres.
+// Each exercise states its projection. Only separate parts have STL buttons.
+const FitLab = (() => {
+  const overlaps = (a, b) =>
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  const plan = (b) => [b[0], b[1], b[3], b[4]];
+  const fmt = (n) => Number(n.toFixed(2));
+  const green = "#5cd2ad",
+    blue = "#69acdf",
+    gold = "#ffc95e",
+    red = "#ff8b75";
+  const sources = (t) => {
+    const specs = {};
+    const add = (id, title, fields, run) =>
+      (specs[id] = { title, fields, run });
+    add(
+      "push",
+      t("Ход кнопки · разрез", "Button travel · section"),
+      [
+        [t("Толкатель", "Plunger"), 7],
+        [t("Ход", "Travel"), 2],
+        [t("Запас возврата", "Release gap"), 0.4],
+        [t("Нажатие, %", "Press, %"), 50, 0, 100, "range"],
+      ],
+      ({ w, h, t: wall }, model, [length, travel, gap, press]) => {
+        const top = model.view[5],
+          space = h - top - gap - length;
+        const y = h - gap - length - (travel * press) / 100;
+        return {
+          height: h + wall,
+          bad: space < travel,
+          info: "Δ = " + fmt(space - travel) + " mm",
+          boxes: [
+            [0, h, w, h + wall, blue],
+            [model.view[0], model.view[2], model.view[3], top, green],
+            [w / 2 - 3, y, w / 2 + 3, y + length, space < travel ? red : gold],
+          ],
+        };
+      },
+    );
+    add(
+      "cell",
+      t("Извлечение батареи вверх", "Lift-out battery"),
+      [
+        ["X", 44],
+        ["Y", 5],
+        [t("Длина", "Length"), 45],
+        [t("Ширина", "Width"), 10],
+        [t("Высота", "Height"), 10],
+      ],
+      ({ w, d, t: wall, h }, m, [x, y, l, b, k]) => {
+        const cell = [x - l / 2, y, x + l / 2, y + b],
+          hits = [m.view, ...m.posts].filter((v) => overlaps(plan(v), cell));
+        const bad =
+          !!hits.length ||
+          y < wall ||
+          y + b > d - wall ||
+          x - l / 2 < wall ||
+          x + l / 2 > w - wall ||
+          k + wall > h;
+        return {
+          bad,
+          info:
+            t(
+              "Со снятой крышкой, препятствий · ",
+              "Lid removed, obstructions · ",
+            ) + hits.length,
+          boxes: [...board(m), [...cell, bad ? red : gold]],
+        };
+      },
+    );
+    add(
+      "feet",
+      t("Съёмные ножки", "Removable feet"),
+      [
+        [t("Высота", "Height"), 8, 1, 80],
+        [t("Ширина", "Width"), 9, 2, 40],
+        [t("Штекер снизу", "Bottom plug"), 6, 0, 100],
+      ],
+      ({ w, d, h }, m, [lift, l, plug]) => {
+        const bad = lift < plug || l * 2 + 2 >= Math.min(w, d);
+        return {
+          bad,
+          height: h + lift + plug,
+          info:
+            "Δ = " +
+            fmt(lift - plug) +
+            " mm · " +
+            t(
+              "Отдельная ножка под наклейку, 4 шт.",
+              "Separate adhesive foot, print four.",
+            ),
+          boxes: [
+            [0, lift + plug, w, lift + plug + h, blue],
+            [0, plug, l, plug + lift, gold],
+            [w - l, plug, w, plug + lift, gold],
+            [w / 2 - 2, lift, w / 2 + 2, lift + plug, bad ? red : green],
+          ],
+          part: { add: [[0, 0, 0, l, l, lift]], cut: [] },
+        };
+      },
+    );
+    add(
+      "balance",
+      t("Центр масс и опоры", "Centre of mass"),
+      [
+        [t("Отступ опор", "Foot inset"), 10],
+        [t("Корпус, г", "Housing g"), 80, 1, 5000],
+        [t("Груз, г", "Load g"), 100, 1, 5000],
+        ["X", 20, -400],
+        ["Y", 32, -400],
+      ],
+      ({ w, d }, m, [i, weight, load, x, y]) => {
+        const a = ((w / 2) * weight + x * load) / (weight + load),
+          b = ((d / 2) * weight + y * load) / (weight + load);
+        const margin = Math.min(a - i, b - i, w - i - a, d - i - b);
+        return {
+          bad: margin <= 0,
+          info: "XY " + fmt(a) + " / " + fmt(b) + " · Δ " + fmt(margin) + " mm",
+          boxes: [
+            [i, i, w - i, d - i, blue],
+            [a - 1.5, b - 1.5, a + 1.5, b + 1.5, margin <= 0 ? red : gold],
+          ],
+        };
+      },
+    );
+    add(
+      "rail",
+      t("Профиль DIN TH35", "DIN TH35 profile"),
+      [
+        [t("Профиль", "Profile"), [7.5, 15]],
+        [t("Зазор по высоте", "Vertical clearance"), 0.4, 0, 2],
+        [t("За корпусом", "Rear space"), 12, 0, 200],
+      ],
+      ({ w, d, t: wall }, m, [height, gap, space]) => {
+        const depth = height + gap + wall,
+          r = 35 + 2 * gap,
+          total = r + 2 * wall;
+        return {
+          bad: total > d || depth > space || w < 20,
+          width: total,
+          height: depth,
+          info:
+            "TH35 × " +
+            height +
+            " · " +
+            fmt(total) +
+            " × " +
+            fmt(depth) +
+            " mm · " +
+            t(
+              "Пробная направляющая без защёлки",
+              "Sliding trial bracket without latch",
+            ),
+          boxes: [
+            [0, 0, total, wall, blue],
+            [0, wall, wall, depth, blue],
+            [total - wall, wall, total, depth, blue],
+            [wall + gap, depth - 1, total - wall - gap, depth, gold],
+          ],
+          part: {
+            add: [[0, 0, 0, 20, total, depth]],
+            cut: [[0, wall, wall, 20, total - wall, depth]],
+          },
+        };
+      },
+    );
+    add(
+      "sd",
+      t("Доступ к SD · сверху", "SD access · plan"),
+      [
+        [t("Извлечение, %", "Eject %"), 50, 0, 100, "range"],
+        [t("Длина карты", "Card length"), 15],
+        [t("Ход нажатия", "Push travel"), 1.5],
+        [t("Перед панелью", "Front clearance"), 25],
+      ],
+      ({ portNames, w, d, t: wall }, m, [p, l, stroke, free]) => {
+        const face = m.faces[portNames.indexOf("SD")];
+        if (!face)
+          throw Error(t("Включите SD в вырезах", "Enable the SD opening"));
+        const x = (face[0] + face[3]) / 2;
+        const pos =
+          p < 20 ? (stroke * p) / 20 : stroke - ((l + stroke) * (p - 20)) / 80;
+        const bad =
+          wall + l + stroke > d - wall ||
+          free < l ||
+          face[3] - face[0] < 11 ||
+          m.posts.some((b) =>
+            overlaps([x - 5.5, 0, x + 5.5, l + stroke], plan(b)),
+          );
+        return {
+          bad,
+          height: d + l,
+          info:
+            "SD · " +
+            fmt(pos) +
+            " mm · " +
+            t("Упрощённая проверка по стойкам", "Simplified post clearance"),
+          boxes: [
+            ...board(m).map(([x, y, u, v, c]) => [x, y + l, u, v + l, c]),
+            [x - 5.5, l + pos, x + 5.5, 2 * l + pos, bad ? red : gold],
+          ],
+        };
+      },
+    );
+    add(
+      "antenna",
+      t("Зона антенны · по паспорту", "Antenna clear zone"),
+      [
+        [t("Внутрь платы", "Inside PCB"), 4],
+        [t("За краем", "Beyond board"), 8],
+        [t("Ширина зоны", "Width"), 16],
+        [t("Деталь X", "Part X"), 20],
+        [t("Деталь Y", "Part Y"), 22],
+        [t("Сторона детали", "Part size"), 5],
+      ],
+      ({ w, d, board: pcb }, m, [inside, outside, width, x, y, k]) => {
+        const v = m.view,
+          zone = [
+            v[0] - outside,
+            (v[1] + v[4] - width) / 2,
+            v[0] + inside,
+            (v[1] + v[4] + width) / 2,
+          ],
+          part = [x, y, x + k, y + k],
+          posts = m.posts.filter((b) => overlaps(plan(b), zone)),
+          conflict = overlaps(zone, part);
+        const bad =
+          posts.length > 0 ||
+          conflict ||
+          zone[0] < 0 ||
+          zone[1] < 0 ||
+          zone[3] > d;
+        return {
+          bad,
+          info:
+            pcb +
+            " · " +
+            t(
+              "Допущение, антенна слева. Стойки ",
+              "Assumes antenna at left. Posts ",
+            ) +
+            posts.length +
+            " · " +
+            t("деталь ", "part ") +
+            (conflict ? "×" : "✓"),
+          boxes: [
+            ...board(m),
+            [...zone, gold + "b0"],
+            ...posts.map((b) => [...plan(b), red]),
+            [...part, conflict ? red : blue],
+          ],
+        };
+      },
+    );
+    add(
+      "key",
+      t("Ориентация крышки", "Lid orientation"),
+      [
+        [t("Штифт X, %", "Pin X %"), 24, 1, 99],
+        [t("Сторона", "Size"), 4],
+        ["°", [0, 180]],
+      ],
+      ({ w, d, gap }, m, [fraction, k, angle]) => {
+        const x = (w * fraction) / 100,
+          c = angle ? w - x : x,
+          bad =
+            Math.abs(c - x) > gap || k / 2 + gap >= Math.min(x, w - x, d / 2);
+        return {
+          bad,
+          info: bad
+            ? t("Штифт не войдёт", "Pin blocked")
+            : t("Штифт входит в паз", "Pin fits"),
+          boxes: [
+            [
+              x - k / 2 - gap,
+              d / 2 - k / 2 - gap,
+              x + k / 2 + gap,
+              d / 2 + k / 2 + gap,
+              blue,
+            ],
+            [
+              c - k / 2,
+              d / 2 - k / 2,
+              c + k / 2,
+              d / 2 + k / 2,
+              bad ? red : gold,
+            ],
+          ],
+        };
+      },
+    );
+    add(
+      "hinge",
+      t("Петля · сечение", "Hinge section"),
+      [
+        [t("До стены сзади", "Rear clearance"), 12],
+        [t("До полки сверху", "Overhead"), 70],
+        ["°", 100, 0, 180, "range"],
+      ],
+      ({ d, h, t: wall }, m, [rear, above, angle]) => {
+        const sweep = (deg) => {
+          const a = (deg * Math.PI) / 180;
+          return [d + d * Math.cos(a), h + d * Math.sin(a)];
+        };
+        const hit = Array.from({ length: 181 }, (_, i) => i).find((i) => {
+          const [x, y] = sweep(i);
+          return x < d - rear || y > h + above;
+        });
+        return {
+          bad: hit != null && angle >= hit,
+          info:
+            t(
+              "Первое касание по кромке, шаг 1° · ",
+              "First edge collision, 1° steps · ",
+            ) + (hit == null ? "—" : hit + "°"),
+          width: d * 2,
+          height: h + d + wall,
+          boxes: [
+            [d, 0, 2 * d, h, blue],
+            [d - rear - 1, 0, d - rear, h + d, red],
+            [0, h + above, 2 * d, h + above + 1, red],
+          ],
+          line: [d, h, ...sweep(angle)],
+        };
+      },
+    );
+    add(
+      "insert",
+      t("Сменная рамка дисплея", "Display insert"),
+      [
+        ["LCD", ["SSD1306", "ST7789"]],
+        [t("Ширина фланца", "Flange"), 2, 1, 8],
+      ],
+      ({ windowW: w, windowD: d, t: wall, gap }, m, [screen, rim]) => {
+        const [x, y] = screen === "SSD1306" ? [22, 11] : [49, 37];
+        const W = w + 2 * rim,
+          D = d + 2 * rim,
+          edge = ([a, b]) => [
+            (W - a) / 2,
+            (D - b) / 2,
+            (W + a) / 2,
+            (D + b) / 2,
+          ];
+        const hole = edge([x + 2 * gap, y + 2 * gap]),
+          bad = x + 2 * gap + 2 > w || y + 2 * gap + 2 > d;
+        return {
+          bad,
+          width: W,
+          height: D,
+          info: bad
+            ? t(
+                "Задайте общее окно не менее 54 × 42 мм",
+                "Set a common opening of at least 54 × 42 mm",
+              )
+            : screen + " · " + fmt(W) + " × " + fmt(D) + " mm",
+          boxes: [
+            [0, 0, W, D, blue],
+            [...edge([w, d]), green],
+            [...hole, "#0d283b"],
+          ],
+          part: {
+            add: [
+              [0, 0, 0, W, D, wall],
+              [rim, rim, wall, W - rim, D - rim, 2 * wall],
+            ],
+            cut: [[hole[0], hole[1], 0, hole[2], hole[3], 2 * wall]],
+          },
+        };
+      },
+    );
+    return specs;
+  };
+  function board(m) {
+    return [
+      [...plan(m.view), green],
+      ...m.posts.map((v) => [...plan(v), gold]),
+    ];
+  }
+  function mount(print) {
+    const cases = sources(tr);
+    qs("#caseFit").insertAdjacentHTML(
+      "afterend",
+      `<details id="fitLab"><summary>${tr("Монтаж и посадка", "Mechanical fit")}</summary>
+    <p>${tr("Габариты из открытого корпуса. Упрощённые проекции, зазоры уточняйте на образце. Лоток и крышка остаются исходными.", "Open enclosure dimensions. Simplified projections, verify fit on a sample. Tray and lid remain unchanged.")}</p>
+    <select id="fitTopic" aria-label="Fit">${Object.entries(cases)
+      .map(([k, v]) => `<option value="${k}">${v.title}</option>`)
+      .join("")}</select>
+    <div class="dual" id="fitInputs"></div><canvas id="fitDiagram" width="520" height="250"></canvas><output id="fitStatus"></output>
+    ${button("fitPart", tr("Отдельная деталь STL", "Separate part STL"))}</details>`,
+    );
+    const picker = qs("#fitTopic"),
+      box = qs("#fitInputs"),
+      out = qs("#fitStatus"),
+      save = qs("#fitPart"),
+      c = qs("#fitDiagram").getContext("2d");
+    let o, m;
+    function show() {
+      c.fillStyle = "#102a3a";
+      c.fillRect(0, 0, 520, 250);
+      save.hidden = true;
+      save.disabled = true;
+      save.onclick = null;
+      if (!m) {
+        out.textContent = "—";
+        return;
+      }
+      const spec = cases[picker.value];
+      try {
+        const values = all("input,select", box).map((el, j) => {
+          if (el.tagName === "SELECT")
+            return spec.fields[j][1][el.selectedIndex];
+          if (!el.checkValidity())
+            throw Error(spec.fields[j][0] + " · " + el.min + "…" + el.max);
+          return el.valueAsNumber;
+        });
+        const {
+          width = o.w,
+          height = o.d,
+          boxes,
+          bad,
+          info,
+          line,
+          part,
+        } = spec.run(o, m, values);
+        const k = Math.min(480 / width, 220 / height),
+          dx = 260 - (width * k) / 2,
+          dy = 125 + (height * k) / 2;
+        c.strokeStyle = "#fff";
+        c.lineWidth = 1;
+        c.strokeRect(dx, dy - height * k, width * k, height * k);
+        for (const [x, y, u, v, col] of boxes) {
+          c.fillStyle = col;
+          c.fillRect(dx + x * k, dy - v * k, (u - x) * k, (v - y) * k);
+        }
+        if (line) {
+          const [x, y, u, v] = line;
+          c.beginPath();
+          c.moveTo(dx + x * k, dy - y * k);
+          c.lineTo(dx + u * k, dy - v * k);
+          c.strokeStyle = bad ? red : gold;
+          c.lineWidth = 4;
+          c.stroke();
+        }
+        out.textContent = (bad ? "⚠ " : "✓ ") + info;
+        if (part && !bad) {
+          save.hidden = false;
+          save.disabled = false;
+          save.onclick = print(part, "mango-" + picker.value + ".stl");
+        }
+      } catch (err) {
+        out.textContent = "× " + err.message;
+      }
+    }
+    function load() {
+      box.innerHTML = cases[picker.value].fields
+        .map(
+          ([label, v, min = 0, max = 300, type]) =>
+            `<label>${label}${Array.isArray(v) ? "<select>" + v.map((x) => "<option>" + x + "</option>").join("") + "</select>" : `<input type="${type || "number"}" required value="${v}" min="${min}" max="${max}" step="${type ? 1 : "any"}">`}</label>`,
+        )
+        .join("");
+      show();
+    }
+    picker.onchange = load;
+    box.oninput = show;
+    load();
+    return (opts, model) => {
+      o = opts;
+      m = model;
+      show();
+    };
+  }
+  return { sources, mount };
+})();
+if (typeof module !== "undefined") module.exports = FitLab;
 
 // Weather CSV stores absolute times. Old workspaces only contained manual readings.
 const weatherHeader = "UTC,C,RH,hPa,source,event,channel";
@@ -19315,6 +22567,7 @@ function caseDesigner(name) {
   const message = qs("#caseFit");
   const exports = ["baseSTL", "lidSTL", "panelSVG"];
   const printOutput = Print07.init(refresh);
+  const fit=FitLab.mount(printOutput);
   if (studioShell) {
     const flow = currentDraft().p,
       board = Graph.boards[flow.board];
@@ -19374,6 +22627,7 @@ function caseDesigner(name) {
       if (o.cable) o.ports.push([value("Entry"), o.cable, o.cable]);
       const model = Print07.features(o, enclosure(o));
       Print07.section(o, model);
+      fit(o,model);
       qs("#mass07").disabled = false;
       qs("#mass07").onclick = printOutput(model.base);
       casePreview(qs("#caseView"), model, o);
@@ -19398,6 +22652,7 @@ function caseDesigner(name) {
               )();
       });
     } catch (err) {
+      fit(null,null);
       message.dataset.fault = true;
       message.textContent = "× " + err.message + minimum;
       qs("#mass07").disabled = true;
@@ -20970,7 +24225,7 @@ function renderFlight(action) {
     fetch("/fpv.html", {
       signal: request.signal,
       redirect: "error",
-      integrity: "sha256-ZV9eKpxz3k3YQ0GQn1YtA+Ssx9zMsmv3I+QrrqbBuoU=",
+      integrity: "sha256-7I5XE5tvF4h78ysD9FoxVfWRFHano6bmplPw4EET70s=",
     })
       .then((r) => {
         if (!r.ok) throw Error(r.status);
@@ -23438,6 +26693,9 @@ const Classroom07 = (() => {
     "start",
     "keep",
     "sheet",
+    "timerFirst",
+    "low",
+    "addr",
   ];
   const check = (v) => {
     if (!v) throw Error("Проверьте формат, номер урока и идентификатор работы");
@@ -23451,7 +26709,8 @@ const Classroom07 = (() => {
       const v = Object.fromEntries(
         fields.filter((k) => n[k] !== undefined).map((k) => [k, n[k]]),
       );
-      if (n.type === "machine") v.states = n.states.map(([t, i]) => [t, i]);
+      if (n.type === "machine" || n.type === "eventState")
+        v.states = n.states.map(([t, i]) => [t, i]);
       return v;
     });
     const next = {
@@ -23549,6 +26808,16 @@ const Classroom07 = (() => {
         }, 0);
         attempts.push({
           ...trial,
+          steps: [0, 1, 2].map((i) => row.steps?.[i] === true),
+          consent: row.consent === true,
+          question:
+            typeof row.question?.text === "string" &&
+            p.nodes.some((x) => x.id === row.question.node)
+              ? {
+                  node: row.question.node,
+                  text: row.question.text.slice(0, 240),
+                }
+              : null,
           id: row.id,
           p,
           attempt,
@@ -23627,19 +26896,43 @@ const Classroom07 = (() => {
       `<div class="studio07">
  <p>Кнопка → LED. Входы по шагам · 0, 1, 0. Сравниваются первые кнопка и светодиод. Проверка в симуляторе, без платы.</p>
  <div class="wrap"><label>Код урока <input id="lessonId" maxlength=32></label><label>Ожидаемые выходы <input id="expected07" maxlength=3 size=4></label><label><input type=checkbox id="lock07"> Не менять плату</label></div>
+ <div class="wrap">${button("projectLesson", "Экран для проектора · HTML")}${button("emptyLesson", "Начать с пустого поля")}</div>
+ <p>Для проектора откройте отдельный скачанный файл. Он содержит только условие и код урока.</p>
  <details><summary>Преподаватель · раздать задание</summary>
  <p>Исходная схема попадёт в файл ученика. Выберите заготовку без готового решения. Имя, заметки и история удаляются.</p>
  <div class="wrap">${button("starter07", "Взять текущую схему")}${button("template07", "Скачать урок JSON")}${button("offline07", "Комплект ZIP")}</div><pre id="starterView"></pre></details>
  <div class="wrap"><label>Загрузить урок <input type=file id="loadLesson" accept=".json"></label>${button("openLesson", "Открыть заготовку")}${button("ready07", "Готовность класса")}</div>
  <details open><summary>Ученик · текущая схема</summary>
  <div class="wrap"><input placeholder="Код ученика" maxlength=32 id="student07">${button("verify07", "Проверить")}${button("work07", "Сдать JSON")}</div>
+ <details id="shareLesson"><summary>Обмен в классе · вместе с работой</summary>
+ <p>Проверьте три шага ниже. Вопрос попадёт на общий экран без кода ученика. Не пишите личных данных.</p>
+ <label>Блок <select id="askNode"></select></label>
+ <label>Вопрос преподавателю<textarea id="classAsk" maxlength="240"></textarea></label>
+ <label><input type="checkbox" id="showWork"> Разрешаю показать схему в витрине и сравнениях этого занятия</label>
+ <label>Персональная поправка времени JSON <input type=file id="readExtra" accept=".json"></label><output id="personalEnd"></output></details>
+ <details><summary>Итог занятия</summary>
+ <label>Освоенный приём<textarea id="learned" maxlength=400></textarea></label>
+ <label>Вопрос на следующую встречу<textarea id="nextQuestion" maxlength=400></textarea></label>
+ ${button("lessonNote", "Скачать личную заметку")}</details>
  <label>Загрузить отзыв <input type=file id="loadFeedback" accept=".json"></label><div id="advice07"></div>
  <div class="wrap">${button("role07", "")}${["Схема", "Провода", "Проверка"].map((s, i) => `<label><input type=checkbox data-step07="${i}"> ${s}</label>`).join("")}</div></details>
  <details><summary>Преподаватель · проверить группу</summary>
  <label>Коды учеников через пробел <input id="roster07"></label><label>Работы JSON <input type=file accept=".json" multiple id="batch07"></label>
  <label>Папка группы <input type=file multiple webkitdirectory id="folder07"></label>
  <div class="wrap">${["Плата", "Код", "Шаг 1", "Шаг 2", "Шаг 3"].map((s, i) => `<label>${s}<input type=number min=0 max=100 value=${[10, 30, 20, 20, 20][i]} data-weight07="${i}"></label>`).join("")}</div><p id="summary07"></p>
+ <p>Для общего экрана учитывается последняя в списке работа каждого ученика. Перед раздачей проверьте вопросы.</p>
+ <pre id="publicStats"></pre>
+ <div class="wrap">${button("classBoard", "Очередь и шаги · HTML")}${button("classPair", "Сравнить две схемы · HTML")}${button("classGallery", "Витрина · HTML")}</div>
+ <p>Поправка времени передаётся лично. Отсчёт по часам устройств, без блокировки сдачи.</p>
+ <div class="wrap"><label>Код <input id="extraId" maxlength=32></label><label>Базовый срок <input type=datetime-local id="classEnd" required></label><label>Добавить мин <input id="plusMin" type=number min=1 max=240 value=10 required></label>${button("extraFile", "Личное продление")}</div>
  <div id="grades07"></div><label>Блок № <input id="ref07" type=number min=0 max=1000000 value=0></label><textarea id="feedback07" placeholder="Отзыв для выбранной работы" maxlength=1200></textarea></details>
+ <details id="teamTopics"><summary>Темы команд · запись по очереди на этом устройстве</summary>
+ <label>Темы по одной в строке<textarea id="classTopics" maxlength=720>Светофор
+Часы
+Датчик света</textarea></label>
+ <div class="wrap"><label>Мест на тему <input id="topicCapacity" type=number min=1 max=30 required value=1></label>
+ ${button("initTopics", "Открыть запись")}</div>
+ <div class="wrap"><label>Команда <input id="teamCode" maxlength=32></label><select aria-label="Тема" id="selectTopic"></select>${button("bookTopic", "Занять место")}${button("cancelTopic", "Снять запись")}</div><pre id="bookings"></pre></details>
  <output role=status id="answer07"></output></div>`,
     );
     const out = qs("#answer07"),
@@ -23681,9 +26974,174 @@ const Classroom07 = (() => {
         }
       };
     }
+    let topics = [];
+    function drawTopics() {
+      const sel = qs("#selectTopic");
+      const value = sel.value;
+      sel.replaceChildren();
+      topics.forEach(({ title, limit, teams }, i) => {
+        const option = new Option(
+          title + " · " + teams.length + "/" + limit,
+          i,
+        );
+        option.disabled = teams.length >= limit;
+        sel.append(option);
+      });
+      sel.selectedIndex = topics.findIndex(
+        (v, i) => value === String(i) && v.teams.length < v.limit,
+      );
+      if (sel.selectedIndex < 0)
+        sel.selectedIndex = topics.findIndex((v) => v.teams.length < v.limit);
+      qs("#bookTopic").disabled = sel.selectedIndex < 0;
+      qs("#bookings").textContent = topics
+        .map((v) => v.title + " · " + (v.teams.join(", ") || "—"))
+        .join("\n");
+    }
+    function restoreTopics() {
+      const book = state().topics;
+      topics = book?.lesson === id.value ? book.entries : [];
+      if (topics.length) {
+        qs("#classTopics").value = topics.map((t) => t.title).join("\n");
+        qs("#topicCapacity").value = topics[0].limit;
+      }
+      drawTopics();
+    }
+    function saveTopics() {
+      store({ topics: { lesson: id.value, entries: topics } });
+      drawTopics();
+    }
+    restoreTopics();
+    id.addEventListener("input", restoreTopics);
+    action("initTopics", () => {
+      sync();
+      const titles = [
+        ...new Set(
+          qs("#classTopics")
+            .value.split("\n")
+            .map((v) => v.trim())
+            .filter(Boolean),
+        ),
+      ];
+      const cap = qs("#topicCapacity");
+      if (!titles.length || !cap.checkValidity())
+        throw Error("Укажите темы и число мест");
+      if (topics.some((v) => v.teams.length))
+        throw Error("Сначала снимите действующие записи");
+      topics = titles.map((title) => ({
+        title,
+        limit: cap.valueAsNumber,
+        teams: [],
+      }));
+      saveTopics();
+    });
+    action("bookTopic", () => {
+      const team = qs("#teamCode").value,
+        t = topics[qs("#selectTopic").selectedIndex];
+      if (
+        !t ||
+        !code(team) ||
+        t.teams.length >= t.limit ||
+        topics.some((v) => v.teams.includes(team))
+      )
+        throw Error("Укажите свободную тему и уникальный код команды");
+      t.teams.push(team);
+      saveTopics();
+    });
+    action("cancelTopic", () => {
+      const team = qs("#teamCode").value;
+      check(code(team));
+      topics.forEach((t) => (t.teams = t.teams.filter((x) => x !== team)));
+      saveTopics();
+    });
+    const askNode = qs("#askNode");
+    currentDraft().p.nodes.forEach((n) =>
+      askNode.append(new Option("#" + n.id + " " + n.type, n.id)),
+    );
+    action("extraFile", () => {
+      const target = qs("#extraId").value,
+        base = qs("#classEnd"),
+        plus = qs("#plusMin");
+      check(code(target) && base.checkValidity() && plus.checkValidity());
+      download(
+        "time-" + target + ".json",
+        json({
+          format: "studio-extra-1",
+          lesson: sync().id,
+          id: target,
+          base: new Date(base.value).getTime(),
+          minutes: plus.valueAsNumber,
+        }),
+      );
+    });
+    action(
+      "readExtra",
+      async (e) => {
+        const end = qs("#personalEnd");
+        end.textContent = "";
+        const v = await read(e.target.files[0]);
+        if (!end.isConnected) return;
+        check(
+          v?.format === "studio-extra-1" &&
+            v.lesson === sync().id &&
+            code(v.id) &&
+            v.id === student.value &&
+            Number.isSafeInteger(v.base) &&
+            Math.abs(v.base) < 8e15 &&
+            Number.isInteger(v.minutes) &&
+            v.minutes > 0 &&
+            v.minutes <= 240,
+        );
+        end.textContent =
+          "+" +
+          v.minutes +
+          " мин · до " +
+          new Date(v.base + v.minutes * 60000).toLocaleString();
+      },
+      "onchange",
+    );
+    function clearPersonal() {
+      qs("#personalEnd").textContent = "";
+      qs("#readExtra").value = "";
+      qs("#showWork").checked = false;
+      qs("#advice07").replaceChildren();
+      qs("#classAsk").value = "";
+    }
+    for (const input of [student, id])
+      input.addEventListener("input", clearPersonal);
     action("ready07", () => {
       out.textContent =
         ready().join(", ") || "Готово · препятствий не обнаружено";
+    });
+    action("projectLesson", () => {
+      sync();
+      download(
+        "lesson-screen.html",
+        `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Урок Flow</title><style>body{background:#122d38;color:#f6fffb;max-width:30em;margin:10vh auto;padding:1em;font:clamp(22px,4vw,70px)/1.35 system-ui}strong{color:#64ebc7;overflow-wrap:anywhere}</style><strong>Flow · ${esc(l.id)}</strong><h1>Кнопка и светодиод</h1><p>Соберите схему и проверьте три состояния кнопки.</p><p>Отпущена → нажата → отпущена</p><p>Запишите показания светодиода после каждого шага.</p></html>`,
+      );
+    });
+    action("emptyLesson", () => {
+      sync();
+      const p = Graph.make(l.starter.board);
+      p.nodes = [];
+      p.edges = [];
+      dismiss();
+      openProject(p, "Урок " + l.id);
+    });
+    action("lessonNote", () => {
+      check(
+        code(id.value) &&
+          qs("#learned").value.trim() &&
+          qs("#nextQuestion").value.trim(),
+      );
+      download(
+        "lesson-note.txt",
+        "Flow · " +
+          id.value +
+          "\nОсвоено\n" +
+          qs("#learned").value.trim() +
+          "\nВопрос\n" +
+          qs("#nextQuestion").value.trim(),
+      );
     });
     action("starter07", () => {
       sync();
@@ -23721,6 +27179,8 @@ const Classroom07 = (() => {
         refresh();
         store({ lesson: l });
         rows = [];
+        restoreTopics();
+        clearPersonal();
         report();
         out.textContent = "Урок загружен";
       },
@@ -23742,15 +27202,21 @@ const Classroom07 = (() => {
     action("work07", () => {
       check(code(student.value));
       sync();
+      const text = qs("#classAsk").value.trim();
+      if (text && !askNode.value) throw Error("Выберите блок для вопроса");
       download(
         "work-" + student.value + ".json",
         json({
           format: "studio-work-1",
           lesson: l.id,
           id: student.value,
+          steps: steps.map((x) => x.checked),
+          consent: qs("#showWork").checked,
+          question: text ? { node: Number(askNode.value), text } : null,
           p: clean(currentDraft().p),
         }),
       );
+      qs("#showWork").checked = false;
     });
     const role = qs("#role07");
     function toggle() {
@@ -23777,10 +27243,42 @@ const Classroom07 = (() => {
       )
         return;
       const found = currentDraft().p.nodes.some((n) => n.id === v.node);
+      if (v.id !== student.value) return;
       feedback.textContent =
         (v.node
           ? "#" + v.node + (found ? "" : " · блок отсутствует") + " · "
-          : "") + v.text;
+          : "") + "Каждая строка отзыва рассматривается отдельно";
+      const notes = v.text
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 50);
+      const picks = notes.map((text) => {
+        const label = document.createElement("label"),
+          sel = document.createElement("select");
+        for (const value of ["Решить позже", "Принимаю", "Отклоняю"])
+          sel.append(new Option(value, value));
+        label.append(text + " ", sel);
+        feedback.append(label);
+        return sel;
+      });
+      if (picks.length) {
+        const b = document.createElement("button");
+        b.textContent = "Скачать ответы на отзыв";
+        b.onclick = () =>
+          download(
+            "reply-" + v.id + ".json",
+            json({
+              lesson: v.lesson,
+              node: v.node,
+              responses: notes.map((text, i) => ({
+                text,
+                decision: picks[i].value,
+              })),
+            }),
+          );
+        feedback.append(b);
+      }
     }
     comment(saved.feedback);
     action(
@@ -23794,6 +27292,7 @@ const Classroom07 = (() => {
             v.id === student.value &&
             code(v.id) &&
             typeof v.text === "string" &&
+            v.text.length <= 1200 &&
             Number.isSafeInteger(v.node),
         );
         store({ feedback: v });
@@ -23801,6 +27300,67 @@ const Classroom07 = (() => {
       },
       "onchange",
     );
+    function wall(save) {
+      const attempts = evaluate(sync(), rows, [], [1, 1, 1, 1, 1]).attempts;
+      const last = [...new Map(attempts.map((a) => [a.id, a])).values()];
+      const tally = ["Схема", "Провода", "Проверка"]
+        .map(
+          (name, i) =>
+            name +
+            " · " +
+            last.filter((a) => a.steps[i]).length +
+            "/" +
+            last.length,
+        )
+        .join(" · ");
+      const queue = last
+        .filter((a) => a.question)
+        .map(
+          (a, i) => i + 1 + ". #" + a.question.node + " · " + a.question.text,
+        );
+      const summary = [tally, ...queue].join("\n");
+      qs("#publicStats").textContent = summary;
+      if (!save) return;
+      const doc =
+        '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Flow</title><style>body{font:1.25rem system-ui;color:#15334a;max-width:68rem;margin:auto;padding:1rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(24rem,100%),1fr));gap:1rem}article{border:1px solid #cdd;padding:1rem}</style>';
+      if (save === "board")
+        return download(
+          "queue.html",
+          doc + "<h1>Шаги и вопросы</h1><pre>" + esc(summary) + "</pre>",
+        );
+      let cards = last.filter((a) => a.consent && a.p.nodes.length);
+      if (!cards.length) throw Error("Нужны работы с согласием на показ");
+      if (save === "pair") {
+        const a = cards.find(
+          (x) =>
+            x.actual.length === 3 &&
+            cards.some((y) => y !== x && y.actual === x.actual),
+        );
+        if (!a)
+          throw Error("Нет двух разрешённых работ с одинаковым результатом");
+        cards = [a, cards.find((x) => x !== a && x.actual === a.actual)];
+      }
+      download(
+        save + ".html",
+        doc +
+          "<h1>" +
+          (save === "pair" ? "LED · " + cards[0].actual : "Выставка работ") +
+          "</h1><main>" +
+          cards
+            .map(
+              (a, i) =>
+                "<article>№" + (i + 1) + Engineering.svg(a.p) + "</article>",
+            )
+            .join("") +
+          "</main>",
+      );
+    }
+    for (const [key, mode] of [
+      ["classBoard", "board"],
+      ["classGallery", "gallery"],
+      ["classPair", "pair"],
+    ])
+      action(key, () => wall(mode));
     function report() {
       const weights = all("[data-weight07]").map((x) => x.valueAsNumber);
       check(weights.every((v) => v >= 0 && v <= 100) && weights.some(Boolean));
@@ -23819,6 +27379,7 @@ const Classroom07 = (() => {
         (res.missing.join(", ") || "—") +
         "\nУспехи / попытки · " +
         res.stats.map((x) => x.join("/")).join(" · ");
+      wall();
       const list = qs("#grades07");
       list.replaceChildren();
       res.attempts.forEach((a, i) => {

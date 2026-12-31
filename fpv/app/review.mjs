@@ -1,3 +1,7 @@
+import { replayOptions, setupReplay, tiltPreview } from "./optics.mjs";
+import { visual } from "./worlds.mjs";
+import { charts } from "./coaching.mjs";
+import { lapText, compareText } from "./sectors.mjs";
 import {
   frameIndex,
   stepFrame,
@@ -290,6 +294,7 @@ export function topClips(records) {
     .slice(0, 5);
 }
 export function replayTools(r, replay, t, records, jump) {
+  const english = document.documentElement.lang === "en";
   const candidates = records.filter(
     (v) =>
       v !== r &&
@@ -308,6 +313,7 @@ export function replayTools(r, replay, t, records, jump) {
     `
     <p>${escape(r.course.name)} · ${fmt(t)} / ${fmt(r.time)}</p>
     <small>По записанным положениям · ${escape(r.engine || "архив до 0.7 · точная версия неизвестна")}</small>
+    ${replayOptions(r)}
     ${r.score ? "<p>" + escape(r.score) + "</p>" : ""}
     ${r.issue ? `<p class="alert">${escape(r.issue)} · ${fmt(r.time)}</p><button data-lesson="${lessonFor(r.issue)}">Отработать · ${lessons[lessonFor(r.issue)][0]}</button>` : ""}
     ${report(r)}
@@ -324,6 +330,8 @@ export function replayTools(r, replay, t, records, jump) {
     <pre id="sourceFrame" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     <label>Остановки при касании<input id="contactStop" type="checkbox" ${replay.contacts ? "checked" : ""}></label>
     ${candidates.length ? `<label>Синхронно от первых ворот<select id="second"><option value="-1">Без соперника</option>${candidates.map((v, i) => `<option value="${i}" ${v === replay.other ? "selected" : ""}>${fmt(v.time)} · ${escape(v.config.name)}</option>`).join("")}</select></label>` : ""}
+    ${r.splits.length ? `<details class="study"><summary>${english ? "Gate telemetry" : "Телеметрия по воротам"}</summary><pre id="gateStats" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>` : ""}
+    <pre id="sectorDelta" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     <pre id="conditions" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     <label>С начала, с<input type="number" id="fromSec" min="0" step="0.05" value="${t.toFixed(2)}"></label>
     <label>До, с<input type="number" id="toSec" max="${r.time}" step="0.05" value="${r.time}"></label>
@@ -343,6 +351,7 @@ export function replayTools(r, replay, t, records, jump) {
   $("#reviewBack").onclick = done;
   const currentSample = () => {
     const j = frameIndex(r.frames, t);
+    tiltPreview($("#tilts"), r, r.frames[j], +$("#testTilt").value, visual.fov);
     $("#sourceFrame").textContent =
       "#" +
       (j + 1) +
@@ -353,6 +362,7 @@ export function replayTools(r, replay, t, records, jump) {
       "\n" +
       (r.data?.[j]?.join(" · ") ?? "");
   };
+  setupReplay(currentSample);
   currentSample();
   for (const [id, step] of [
     ["#framePrev", -1],
@@ -387,10 +397,20 @@ export function replayTools(r, replay, t, records, jump) {
     jump(a, true);
   };
   $("#contactStop").onchange = (e) => (replay.contacts = e.target.checked);
+  if ($("#gateStats"))
+    $("#gateStats").textContent = lapText(r, candidates, english);
+  if ($("#gateStats"))
+    charts(r, candidates, $("#gateStats").parentElement, english, (t) => {
+      close();
+      jump(t);
+    });
   if ($("#second")) {
     const select = $("#second");
     select.onchange = () => {
       replay.other = candidates[+select.value];
+      $("#sectorDelta").textContent = replay.other
+        ? compareText(r, replay.other, english)
+        : "";
       $("#conditions").textContent = replay.other
         ? deltaConditions(r, replay.other).join("\n") || "✓"
         : "";

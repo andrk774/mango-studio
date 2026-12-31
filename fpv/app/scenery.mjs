@@ -1,3 +1,4 @@
+import { optics, markers } from "./optics.mjs";
 import { visual, zone, targets, gentle } from "./worlds.mjs";
 import { addProp } from "./construction.mjs";
 import { atmosphere, gpuOutput, filter } from "./lens.mjs";
@@ -351,6 +352,10 @@ function board(i) {
   c.font = "900 90px sans-serif";
   c.textAlign = "center";
   c.fillText(String(i + 1).padStart(2, "0"), 128, 96);
+  if (optics.stripes) {
+    c.font = "bold 44px sans-serif";
+    for (const x of [27, 229]) c.fillText(markers(i), x, 78);
+  }
   const tex = new T.CanvasTexture(canvas);
   tex.colorSpace = T.SRGBColorSpace;
   return new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide });
@@ -366,7 +371,10 @@ function ring(parent, g, i) {
   for (const side of [-1, 1]) {
     block(obj, main, side * s, 0, 0, 0.34, 2 * s + 0.24, 0.32);
     block(obj, base, side * s, -g.y / 2, 0, 0.17, g.y, 0.16);
-    for (const h of [-2.6, -2.1, 1.95, 2.45])
+    const bands = optics.stripes
+      ? Array.from({ length: (i % 4) + 1 }, (_, k) => 1.1 + k * 0.43)
+      : [-2.6, -2.1, 1.95, 2.45];
+    for (const h of bands)
       block(obj, alt, side * s, (h * s) / 3.05, 0, 0.355, 0.25, 0.34);
     block(obj, base, side * s, -g.y + 0.16, 0, 0.7, 0.32, 0.76);
     block(obj, main, side * (s + 1.5), 0, 0, 0.16, 0.75, 0.1).rotation.z =
@@ -648,6 +656,25 @@ export function createScene(canvas) {
       if (o.isMesh) o.castShadow = true;
     });
     for (const obj of [...route.children]) dispose(obj);
+    if (task === "sport-bend" || task === "sport-pair") {
+      for (const radius of [14, 18]) {
+        const pts = Array.from(
+          { length: 97 },
+          (_, i) =>
+            new V(
+              16 + radius * Math.cos((i * Math.PI) / 48),
+              3.65,
+              15 + radius * Math.sin((i * Math.PI) / 48),
+            ),
+        );
+        route.add(
+          new T.Line(
+            new T.BufferGeometry().setFromPoints(pts),
+            new T.LineBasicMaterial({ color: 0x7ffffe }),
+          ),
+        );
+      }
+    }
     totalGates = course.points.length;
     arches = gates(course)
       .slice(0, course.lapLength)
@@ -787,7 +814,14 @@ export function createScene(canvas) {
       camera.fov = view === "fpv" ? visual.fov : 68;
       body.position.set(x, y, z);
       body.quaternion.copy(q);
-      if (view === "fpv") {
+      const anchor = fade && arches[optics.sidelines];
+      if (anchor) {
+        camera.position
+          .set(8, 2, 1.6)
+          .applyQuaternion(anchor.obj.quaternion)
+          .add(anchor.obj.position);
+        camera.lookAt(body.position);
+      } else if (view === "fpv") {
         camera.position.copy(body.position);
         camera.quaternion.copy(q);
         camera.rotateX((config.tilt * pi) / 180);

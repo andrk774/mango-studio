@@ -655,6 +655,13 @@ const Graph = (() => {
       }
       let special;
       switch (n.type) {
+        case "timer":
+          // millis() wraps every 2^32 ms, which is rarely a whole period.
+          m.phase =
+            ((m.phase ?? 0) + ((ms - (m.timerLast ?? 0)) >>> 0)) % (2 * v);
+          m.timerLast = ms;
+          special = +(m.phase >= v);
+          break;
         case "previous":
           break;
         case "sampleHold":
@@ -781,7 +788,6 @@ const Graph = (() => {
         expander: +!!m.pressed,
         expOut: +!!a,
         hour: m.level ?? Math.floor((options.rtcMs ?? ms) / 3600000) % 24,
-        timer: Math.floor(ms / (v || 1)) % 2,
         analog: m.level ?? 0,
         value: v,
         pressure: m.level ?? 1013,
@@ -969,7 +975,6 @@ const Graph = (() => {
         stateIs: a + "==" + k,
         pass: a,
         value: k,
-        timer: "(now/" + k + ")%2",
         analog: "analogRead(" + pin + ")",
         threshold: a + ">=" + k,
         not: "!" + a,
@@ -982,7 +987,12 @@ const Graph = (() => {
         emit(y + " = " + expr + ";");
         continue;
       }
-      if (t === "previous") {
+      if (t === "timer") {
+        g(`uint32_t ${s}Last, ${s}Phase;`);
+        emit(
+          `${s}Phase=(${s}Phase+(now-${s}Last)%(2UL*${k}))%(2UL*${k}); ${s}Last=now; ${y}=${s}Phase>=${k};`,
+        );
+      } else if (t === "previous") {
         g(`long ${s}Saved;`);
         emit(`${y}=${s}Saved;`);
       } else if (t === "eventState") {

@@ -1289,6 +1289,7 @@ function caseDesigner(name) {
   const message = qs("#caseFit");
   const exports = ["baseSTL", "lidSTL", "panelSVG"];
   const printOutput = Print07.init(refresh);
+  const fit=FitLab.mount(printOutput);
   if (studioShell) {
     const flow = currentDraft().p,
       board = Graph.boards[flow.board];
@@ -1348,6 +1349,7 @@ function caseDesigner(name) {
       if (o.cable) o.ports.push([value("Entry"), o.cable, o.cable]);
       const model = Print07.features(o, enclosure(o));
       Print07.section(o, model);
+      fit(o,model);
       qs("#mass07").disabled = false;
       qs("#mass07").onclick = printOutput(model.base);
       casePreview(qs("#caseView"), model, o);
@@ -1372,6 +1374,7 @@ function caseDesigner(name) {
               )();
       });
     } catch (err) {
+      fit(null,null);
       message.dataset.fault = true;
       message.textContent = "× " + err.message + minimum;
       qs("#mass07").disabled = true;

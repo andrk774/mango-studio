@@ -1,3 +1,4 @@
+import { optics } from "./optics.mjs";
 import * as T from "three";
 import { markers } from "./missions.mjs";
 import { panel, read, write, all, $, note } from "./ui.mjs";
@@ -107,7 +108,7 @@ for (const [key, min, max] of [
     visual[key] = defaults[key];
 }
 export const gentle = () =>
-  !!(visual.gentle || globalThis.studioHost?.a11y?.gentle);
+  !!(optics.comfort || visual.gentle || globalThis.studioHost?.a11y?.gentle);
 export function worldMenu(updated) {
   panel(
     "Место полёта",

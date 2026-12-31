@@ -523,15 +523,23 @@ ${events.map((e) => "    {" + e.hz + "," + e.delay + "}").join(",\n")}
     popup(
       tr("Спрайты и звук", "Sprites and audio"),
       `<div class="experiment" id="spriteStudio">
-    <div class="wrap"><canvas width="256" height="256" id="paint07"></canvas><canvas width="112" height="112" id="spritePreview"></canvas></div>
+    <div class="wrap"><canvas width="256" height="256" id="paint07"></canvas><canvas width="112" height="112" id="spritePreview"></canvas><label>8×8 <canvas id="spriteTiny" width="8" height="8" style="width:8px;height:8px"></canvas></label></div>
+    <details><summary>${tr("Проверка границ 320×240", "320×240 field check")}</summary>
+    <div class="wrap"><label>X <input id="spriteX" type="number" min="-8" max="320" value="0"></label><label>Y <input id="spriteY" type="number" min="-8" max="240" value="0"></label></div><pre id="spriteBounds"></pre></details>
     <div class="wrap"><label>${tr("Кадр", "Frame")} <select id="spriteFrame"></select></label>
     <label>ms <input type="number" id="frameTime" min="20" max="2000"></label>
     ${button("spriteAdd", tr("Копия +", "Duplicate +"))}${button("spriteDrop", "−")}${button("spritePlay", "▶ / ■")}</div>
     <output id="spriteTime"></output>
+    <details id="rotationDemo"><summary>${tr("Вращение и фон", "Rotation and parallax")}</summary>
+    <label>X<input id="pivotX" type="range" min="0" max="8" step=".5" value="4"></label>
+    <label>Y<input id="pivotY" type="range" min="0" max="8" step=".5" value="4"></label>
+    <label>°<input id="pivotAngle" type="range" min="0" max="360" value="30"></label>
+    <label>${tr("Путь", "Travel")}<input id="demoScroll" type="range" min="0" max="360" value="0"></label>
+    <canvas width="400" height="190" id="pivotCanvas"></canvas></details>
     <details><summary>${tr("Связанные тайлы", "Linked tiles")}</summary>
     <p>${tr("Клик связывает клетку с выбранным кадром. Для независимого рисунка включите копирование.", "Click to link a cell to the selected frame. Check copy for an independent tile.")}</p>
     <label><input type="checkbox" id="detached07">${tr("Независимая копия", "Independent copy")}</label>
-    <canvas id="tiles07" width="384" height="192"></canvas><output id="tileRefs07"></output></details>
+    <canvas id="tiles07" width="384" height="192"></canvas><output id="tileRefs07"></output>${button("mergeTiles", tr("Связать одинаковые рисунки", "Link identical graphics"))} <output id="tileMatches"></output></details>
     <details><summary>${tr("Память, шрифт и шина", "Memory, font and bus")}</summary>
     <div id="frameParams" class="dual">
     <label>bits/px<select id="depth07"><option>1</option><option>4</option><option>8</option><option selected>16</option></select></label>
@@ -594,7 +602,82 @@ Score=BEST</textarea></label><output id="coverage07"></output>${button("saveFont
         }
       });
     }
+    const match = (tile) =>
+      frames.find((frame) =>
+        frame.rows.every((row, i) => tile.rows[i] === row),
+      );
+    bind("#mergeTiles", () => {
+      tiles.forEach((tile, i) => {
+        if (!frames.includes(tile)) tiles[i] = match(tile) ?? tile;
+      });
+      redraw();
+    });
+    function motion() {
+      const pen = qs("#pivotCanvas").getContext("2d");
+      const travel = +qs("#demoScroll").value;
+      pen.fillStyle = "#18374d";
+      pen.fillRect(0, 0, 400, 190);
+      for (const [depth, shade, y] of [
+        [0.2, "#376776", 60],
+        [0.5, "#4c95ad", 104],
+        [1, "#215662", 140],
+      ]) {
+        pen.fillStyle = shade;
+        for (let i = 0; i < 14; i++) {
+          const left = i * 64 - travel * depth;
+          pen.beginPath();
+          pen.moveTo(left, 190);
+          pen.lineTo(left + 45, y + (i % 3) * 8);
+          pen.lineTo(left + 90, 190);
+          pen.fill();
+        }
+      }
+      pen.save();
+      pen.translate(200, 95);
+      pen.rotate((+qs("#pivotAngle").value * Math.PI) / 180);
+      pen.translate(-8 * +qs("#pivotX").value, -8 * +qs("#pivotY").value);
+      pen.fillStyle = "#ffd771";
+      frames[index].rows.forEach((row, y) => {
+        for (let x = 0; x < 8; x++)
+          if (row & (128 >> x)) pen.fillRect(x * 8, y * 8, 8, 8);
+      });
+      pen.restore();
+      pen.beginPath();
+      pen.arc(200, 95, 3, 0, Math.PI * 2);
+      pen.fillStyle = "#e2436e";
+      pen.fill();
+    }
+    qs("#rotationDemo").oninput = motion;
+    function bounds() {
+      motion();
+      const x = qs("#spriteX").valueAsNumber,
+        y = qs("#spriteY").valueAsNumber;
+      const over = [];
+      if (!Number.isInteger(x) || !Number.isInteger(y))
+        return (qs("#spriteBounds").textContent = "—");
+      const c = qs("#spriteTiny").getContext("2d");
+      c.fillStyle = "#fff";
+      c.fillRect(0, 0, 8, 8);
+      c.fillStyle = "#000";
+      frames[index].rows.forEach((row, j) => {
+        for (let i = 0; i < 8; i++)
+          if (row & (128 >> i)) {
+            c.fillRect(i, j, 1, 1);
+            if (i + x < 0 || i + x >= 320 || j + y < 0 || j + y >= 240)
+              over.push(i + x + ", " + (j + y));
+          }
+      });
+      qs("#spriteBounds").textContent =
+        "#" + (index + 1) + " · " + (over.length ? over.join(" · ") : "✓");
+    }
+    qs("#spriteX").oninput = qs("#spriteY").oninput = bounds;
     function redraw() {
+      bounds();
+      const matches = tiles.filter(
+        (tile) => !frames.includes(tile) && match(tile),
+      ).length;
+      qs("#mergeTiles").disabled = !matches;
+      qs("#tileMatches").textContent = String(matches);
       draw(pane, frames[index]);
       draw(preview, frames[index]);
       tiles.forEach((f, i) =>
@@ -806,24 +889,85 @@ ${tr("Полный кадр без накладных расходов", "Full f
       `<div class="experiment">
     <p>${tr("Направьте первую посылку в станцию того же цвета и номера. Меняйте стрелки на развилках, затем отправьте. Ошибка возвращает в начало уровня.", "Route the first parcel to its matching station. Switch junctions, then dispatch. A mistake restarts this level.")}</p>
     <select id="postLevel" aria-label="Level">${levels.map((_, i) => `<option value="${i}">${tr("Уровень", "Level")} ${i + 1}</option>`).join("")}</select>
+    <label><input id="monoPost" type="checkbox"> ${tr("Без цвета · символы направлений", "Monochrome · route symbols")}</label>
+    <div class="wrap"><label>${tr("Код старта", "Start code")} <input id="postCode" size="8" maxlength="6"></label>${button("restorePost", tr("Применить код", "Apply code"))}</div>
     <canvas id="mail07" width="500" height="260"></canvas>
     <div class="wrap">${[1, 2, 3].map((i) => button("branch" + i, "")).join("")}${button("dispatch07", tr("Отправить", "Dispatch"), "accent")}</div>
-    <output id="mailResult"></output></div>`,
+    <output id="mailResult"></output>
+    <label><input id="duoMail" type="checkbox">${tr("Вдвоём по очереди", "Take turns")}</label>
+    <output id="mailTurn"></output>
+    <p>${tr("Одной кнопкой. Короткое нажатие выбирает следующую станцию, удержание от 500 мс отправляет.", "One button. Tap to select the next station or hold for at least 500 ms to dispatch.")}</p>
+    ${button("oneMail", tr("Выбор / отправка", "Choose / send"))}
+    <details><summary>${tr("Своя задача", "Custom puzzle")}</summary>
+    <label>${tr("Станции по порядку, цифры 1–4", "Stations in order, digits 1–4")} <input maxlength="6" value="123" id="mailGoal"></label>
+    <label>${tr("Запись ходов, 1–4", "Recorded moves, 1–4")}<input id="mailTape" maxlength="64" value="123"></label>
+    ${button("checkMail", tr("Проверить ходы", "Test moves"))}${button("playMail", tr("Играть задачу", "Play puzzle"))}
+    <output id="mailCheck"></output></details></div>`,
     );
     const c = qs("#mail07").getContext("2d"),
       colors = ["#ffc368", "#7dd8bf", "#f48f94", "#91beff"];
     const bits = [0, 0, 0];
     let delivered = 0;
-    const letters = () => levels[+qs("#postLevel").value];
+    let custom = null,
+      turn = 0;
+    const letters = () => custom || levels[+qs("#postLevel").value];
+    const moves = () => qs("#mailGoal").value;
+    bind("#checkMail", () => {
+      const target = moves(),
+        history = qs("#mailTape").value;
+      if (!/^[1-4]{1,6}$/.test(target) || !/^[1-4]{1,64}$/.test(history))
+        return (qs("#mailCheck").textContent = "× 1…4");
+      let count = 0;
+      for (const step of history) {
+        count = step === target[count] ? count + 1 : 0;
+        if (count === target.length) break;
+      }
+      qs("#mailCheck").textContent =
+        (count === target.length ? "✓ " : "× ") + count + " / " + target.length;
+    });
+    bind("#playMail", () => {
+      if (!/^[1-4]{1,6}$/.test(moves()))
+        return (qs("#mailCheck").textContent = "× 1…4");
+      custom = [...moves()].map((s) => +s - 1);
+      bits.fill(0);
+      qs("#mailTape").value = "";
+      qs("#mailCheck").textContent = "";
+      delivered = turn = 0;
+      qs("#mailResult").textContent = "";
+      draw();
+    });
+    qs("#duoMail").onchange = draw;
+    const single = qs("#oneMail");
+    single.style.touchAction = "none";
+    let down = null;
+    single.onpointerdown = (e) => {
+      if (e.isPrimary && e.button === 0) {
+        down = performance.now();
+        single.setPointerCapture(e.pointerId);
+      }
+    };
+    single.onpointercancel = () => {
+      down = null;
+    };
+    single.onpointerup = (e) => {
+      if (!e.isPrimary || down === null) return;
+      const hold = performance.now() - down;
+      down = null;
+      if (hold >= 500) return qs("#dispatch07").click();
+      const n = (destination(bits) + 1) % 4;
+      bits[0] = n >> 1;
+      bits[1 + bits[0]] = n & 1;
+      draw();
+    };
     function draw() {
       c.fillStyle = "#112e40";
       c.fillRect(0, 0, 500, 260);
       c.font = "bold 17px sans-serif";
       const parcel = (color, x, y) => {
-        c.fillStyle = colors[color];
+        c.fillStyle = qs("#monoPost").checked ? "#fff" : colors[color];
         c.fillRect(x - 18, y - 17, 36, 34);
         c.fillStyle = "#112e40";
-        c.fillText(color + 1, x - 5, y + 6);
+        c.fillText("●▲■◆"[color] + (color + 1), x - 14, y + 6);
       };
       letters()
         .slice(delivered)
@@ -854,6 +998,19 @@ ${tr("Полный кадр без накладных расходов", "Full f
         qs("#branch" + (i + 1)).textContent = "ABC"[i] + (b ? " ↘" : " ↙");
       });
       qs("#dispatch07").disabled = delivered === letters().length;
+      single.disabled = delivered === letters().length;
+      qs("#mailTurn").textContent = qs("#duoMail").checked
+        ? (single.disabled
+            ? tr("Финиш", "Finish")
+            : tr("Игрок ", "Player ") + (1 + (turn % 2))) +
+          " · " +
+          delivered +
+          " / " +
+          letters().length
+        : "";
+      qs("#postCode").value = custom
+        ? ""
+        : "P" + (+qs("#postLevel").value + 1) + "-" + bits.join("");
     }
     bits.forEach((_, i) =>
       bind("#branch" + (i + 1), () => {
@@ -861,7 +1018,19 @@ ${tr("Полный кадр без накладных расходов", "Full f
         draw();
       }),
     );
+    qs("#monoPost").onchange = draw;
+    bind("#restorePost", () => {
+      const m = /^P([1-5])-([01]{3})$/.exec(
+        qs("#postCode").value.trim().toUpperCase(),
+      );
+      if (!m) return (qs("#mailResult").textContent = "P1-000 … P5-111");
+      qs("#postLevel").value = String(+m[1] - 1);
+      bits.splice(0, 3, ...m[2].split("").map(Number));
+      qs("#postLevel").onchange();
+    });
     qs("#postLevel").onchange = () => {
+      custom = null;
+      turn = 0;
       delivered = 0;
       qs("#mailResult").textContent = "";
       draw();
@@ -869,6 +1038,11 @@ ${tr("Полный кадр без накладных расходов", "Full f
     bind("#dispatch07", () => {
       const valid = destination(bits) === letters()[delivered];
       delivered = valid ? delivered + 1 : 0;
+      turn++;
+      qs("#mailTape").value = (
+        qs("#mailTape").value +
+        (1 + destination(bits))
+      ).slice(-64);
       qs("#mailResult").textContent =
         (valid ? "✓ " : "× ") + delivered + " / " + letters().length;
       draw();

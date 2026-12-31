@@ -67,9 +67,14 @@ const Flow = (() => {
     return true;
   }
   function update(r, m, now) {
+    if(r.source==="timer"){
+      const tick = now >>> 0;
+      m.phase=((m.phase??0)+((tick-(m.timerLast??0))>>>0))%(2*r.value);
+      m.timerLast=tick;
+    }
     const raw =
       r.source === "timer"
-        ? Math.floor(now / r.value) % 2 === 1
+        ? m.phase >= r.value
         : r.source === "button"
           ? !!m.pressed
           : m.level >= r.value;
@@ -98,7 +103,13 @@ const Flow = (() => {
         );
       } else if (r.source === "analog")
         lines.push("    bool input = analogRead(" + r.input + ") >= " + r.value + ";");
-      else lines.push("    bool input = (now / " + r.value + "UL) % 2;");
+      else lines.push(
+        "    static uint32_t phase = 0, last = 0;",
+        "    constexpr uint32_t halfPeriod = " + r.value + "UL;",
+        "    phase = (phase + (now - last) % (2 * halfPeriod)) % (2 * halfPeriod);",
+        "    last = now;",
+        "    bool input = phase >= halfPeriod;",
+      );
       if (r.op === "toggle")
         lines.push(
           "    static bool prev = false, latch = false;",

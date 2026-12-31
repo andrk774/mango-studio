@@ -382,6 +382,7 @@ function renderGraph(action) {
           instruction07("Открыть JSON", "Open JSON"),
         ) +
         cmd("export", "Download", "JSON") +
+        cmd("workspaceCopy", "Download", "Workspace", instruction07("Обезличенная схема", "Review copy")) +
         cmd("assist", "Sparkles", instruction07("Помощник", "Assistant")) +
         cmd(
           "addBlock",
@@ -555,6 +556,13 @@ function renderGraph(action) {
     entries.unshift({ name, p });
     if (save("gallery", entries.slice(0, 80)))
       toast(tr("Копия сохранена", "Copy saved"));
+  });
+  bind("#workspaceCopy", () => {
+    try {
+      download("Flow-Review.json", JSON.stringify(workspaceCircuit(p), null, 2));
+    } catch (e) {
+      toast(e.message);
+    }
   });
   bind("#export", () => download("MangoFlow.json", JSON.stringify(p, null, 2)));
   bind("#import", () => {
@@ -1833,6 +1841,7 @@ function wiring(place, p) {
   );
   wiringExtras(qs(".wiring", place), p);
   Electronics.ui(qs(".wiring", place), b);
+  LabExercises.mount(qs(".wiring", place), p);
   Breadboard.ui(qs(".wiring", place), p);
 }
 function sourceEditor(place, code, apply) {
@@ -1859,4 +1868,48 @@ function sourceEditor(place, code, apply) {
   };
   edit.oninput();
   bind("#applyCode", () => apply(edit.value));
+}
+
+// Export a data-only view. No project spread, runtime settings, free text, saved
+// input or firmware. Keep this allowlist separate from backup / import.
+function workspaceCircuit(p) {
+  const { units } = Graph.validate(p);
+  // Synthetic stimuli only. Do not include a student's trace, notes, broker or credentials.
+  const vectors = {};
+  if (typeof Engineering !== "undefined") {
+    for (const mode of ["boundary", "fault", "noise"]) {
+      const csv = Engineering.stimuli(p, mode, 24, 20, 42);
+      const { samples, out } = Engineering.simulate(p, csv);
+      const expected = {};
+      for (const id of out) {
+        const values = samples.map(row => row.values[id]);
+        if (values.every(Number.isFinite)) expected[id] = values;
+      }
+      vectors[mode] = {csv, expected};
+    }
+  }
+  const loc = [];
+  Graph.compile(p, loc);
+  const profiles = Object.entries(Graph.boards).map(([key, b]) => ({
+    board: key,
+    label: b.label,
+    allowed: Object.fromEntries(p.nodes.map(n => [n.type,Graph.options(b,n.type)])),
+  }));
+  return {
+    format: "mango-flow-review-1",
+    vectors,
+    revision: Graph.programId(p),
+    board: p.board,
+    profiles,
+    nodes: p.nodes.map(n => ({
+      id: n.id,
+      type: n.type,
+      unit: units.get(n.id) || "",
+      pins: n.pins.map(Number),
+      parameter: Number.isFinite(n.value) ? n.value : null,
+      physical: Graph.def[n.type][1] !== 1,
+    })),
+    edges: p.edges.map(([from,to,slot]) => [from,to,slot]),
+    lines: Object.fromEntries(loc.flatMap((id,i)=>Number.isSafeInteger(id)?[[i+1,id]]:[])),
+  };
 }

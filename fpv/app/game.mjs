@@ -1,3 +1,12 @@
+import { sportMenu, companion, sportsReport, applyLimit } from "./sports.mjs";
+import {
+  optics,
+  adjustTelemetry,
+  clearOptics,
+  beginOptics,
+  preflight,
+} from "./optics.mjs";
+import { organizer } from "./league.mjs";
 import { ratio, cellSpread } from "./flight-tools.mjs";
 import { tramCourse } from "./scene-tools.mjs";
 import { PerformanceLog } from "./recording.mjs";
@@ -7,6 +16,7 @@ import {
   cameraTime,
   saturation,
   missedSteps,
+  technicalStop,
 } from "./training.mjs";
 import {
   coach,
@@ -236,7 +246,10 @@ function choose(n) {
     inline: "nearest",
   });
 }
+const changesByGate = new Set();
 function release() {
+  changesByGate.clear();
+  clearOptics();
   stopMovie();
   shot = false;
   $("#sideView")?.remove();
@@ -361,6 +374,7 @@ function init(s, play = false, net = null) {
   }
   $("#home").hidden = true;
   $("#hud").hidden = false;
+  beginOptics(visual.fov);
   $("#playback").hidden = !play;
   $("#pause").hidden = play || !!net;
   $("#count").textContent = net ? "3" : "";
@@ -441,7 +455,7 @@ function launch(lesson) {
 function school() {
   panel(
     "Лётная школа",
-    `<div class="rack"><button data-act="coach">Персональные занятия</button><button data-act="flightLab">Лаборатория полёта</button></div><div class="rack"><button class="orange" data-act="practice">Практикум и экзамен</button><button data-act="tips">Как летать</button></div><p>${program(progress)}</p><p>Семь заданий на Scout. У каждого свой режим и личный рекорд. Выберите урок для старта.</p>` +
+    `<button id="sportOpen">${english ? "Sports drills" : "Спортивные упражнения"}</button><button id="hudCheck">${english ? "Instrument preflight" : "Приборы перед вылетом"}</button><button id="cupOpen">${document.documentElement.lang === "en" ? "Class cup" : "Кубок класса"}</button><div class="rack"><button data-act="coach">Персональные занятия</button><button data-act="flightLab">Лаборатория полёта</button></div><div class="rack"><button class="orange" data-act="practice">Практикум и экзамен</button><button data-act="tips">Как летать</button></div><p>${program(progress)}</p><p>Семь заданий на Scout. У каждого свой режим и личный рекорд. Выберите урок для старта.</p>` +
       progressChart() +
       `<details class="study"><summary>Задание преподавателя</summary>
       <p>Трасса «${escape(tracks[selected].name)}», от старта до выбранных ворот. Для своего маршрута сохраните его в редакторе.</p>
@@ -456,6 +470,17 @@ function school() {
         )
         .join(""),
   );
+  $("#sportOpen").onclick = () =>
+    sportMenu({
+      $,
+      panel,
+      ready: read("sportsBeat", false) === true,
+      launch: (v) =>
+        init({ ...v, mode: "assist", wind: 0, config: presets[0] }),
+    });
+  $("#hudCheck").onclick = () => preflight({ panel, touch: prefs.touch });
+  $("#cupOpen").onclick = () =>
+    organizer({ $, panel, download, escape, tracks, selected });
   $("#teach").onclick = () => {
     const track = tracks[selected];
     const course = {
@@ -527,7 +552,12 @@ function finish(reason) {
   if (paused) return;
   paused = true;
   const issue = assessment.success(elapsed, session.lesson);
-  const win = reason === "finish" && !issue;
+  const technical = technicalStop(gaps, stepSize);
+  const win = !technical && reason === "finish" && !issue;
+  if (technical)
+    reason = english
+      ? "Technical stop · score unchanged"
+      : "Техническая остановка · без зачёта";
   if (!tape.length || tape.at(-1)[0] < +elapsed.toFixed(5)) {
     tape.push([elapsed, ...pack(flight.pose())]);
     data.push(metrics(flight, assessment.input));
@@ -572,22 +602,27 @@ function finish(reason) {
     splits: flight.splits,
     stamp: Date.now(),
   };
-  const practiceReport = recordPractice(
-    r,
-    assessment.practice,
-    tracks[selected],
-  );
+  const sportText =
+    !technical && r.sportsMode
+      ? sportsReport(r, changesByGate, () => write("sportsBeat", true))
+      : "";
+  if (sportText) r.score = sportText;
+  const practiceReport = technical
+    ? ""
+    : recordPractice(r, assessment.practice, tracks[selected]);
   const pair = session.paired;
-  log(session.config, {
-    stamp: r.stamp,
-    time: r.time,
-    win,
-    skill: r.skill,
-    smooth: r.smooth,
-    issue: r.issue,
-    damage: flight.rotors.some((v, i) => v.damage > session.config.damage[i]),
-  });
-  const pb = remember(r);
+  if (!technical)
+    log(session.config, {
+      stamp: r.stamp,
+      time: r.time,
+      win,
+      skill: r.skill,
+      smooth: r.smooth,
+      issue: r.issue,
+      damage: flight.rotors.some((v, i) => v.damage > session.config.damage[i]),
+    });
+  const pb = technical ? false : remember(r);
+  if (technical) write("recovery07", null);
   if (win && session.lesson != null && !session.task) {
     progress[session.lesson] = Math.min(
       progress[session.lesson] || Infinity,
@@ -610,10 +645,11 @@ function finish(reason) {
         : reason,
     `<p>${escape(session.course.name)} · ${modes[session.mode]}</p><h2>${fmt(elapsed)}</h2>
  ${!session.course.points.length ? "" : `<p>Пройдено ворот — ${flight.index} из ${session.course.points.length}</p>`}
+ ${sportText ? '<pre style="white-space:pre-wrap">' + escape(sportText) + "</pre>" : ""}
  ${practiceReport}
  ${session.task === "analysis" ? '<label>Когда высота вышла за 3–4 м? Секунды<input min="0" max="' + elapsed + '" step="0.05" id="guessAt" type="number"></label><button id="guess">Сверить</button><p id="reveal"></p>' : "<div>" + assessment.report(reason) + report(r) + "</div>"}
  ${pair ? "<p>Сравнение · с пропусками " + fmt(pair.time) + " (" + escape(pair.outcome) + "), без пропусков " + fmt(elapsed) + " (" + escape(win ? "финиш" : r.issue) + ")</p>" : camera.drop ? '<button id="noDrop">Та же попытка без пропусков</button>' : ""}
- ${!win ? `<div class="rack"><button id="mistake">Ошибка · ${fmt(elapsed)}</button><button data-lesson="${lessonFor(r.issue)}">Тренировать · ${lessons[lessonFor(r.issue)][0]}</button></div>` : ""}
+ ${!win && !technical ? `<div class="rack"><button id="mistake">Ошибка · ${fmt(elapsed)}</button><button data-lesson="${lessonFor(r.issue)}">Тренировать · ${lessons[lessonFor(r.issue)][0]}</button></div>` : ""}
  ${diploma ? '<button id="cert">Мой сертификат</button>' : ""}
  ${ghost ? `<p>Предыдущий рекорд · ${fmt(ghost.time)}</p>` : ""}
  <div class="rack">${win && session.lesson != null && session.lesson < 6 ? `<button class="orange" data-lesson="${session.lesson + 1}">Дальше</button>` : ""}<button class="orange" data-act="retry">Ещё раз</button><button id="latestReplay" ${records[0] === r ? 'data-record="0"' : ""}>Повтор</button><button data-act="exit">На главную</button></div>
@@ -906,6 +942,7 @@ function display(p, time) {
       ray.setAttribute(k, v);
   }
   const { course, config, lesson } = session;
+  if (session.sportsMode === "pair") remote.set("pace", companion(time));
   if (session.task === "duel") {
     const peer = bot(course, time);
     if (peer) remote.set("ai", peer);
@@ -971,7 +1008,20 @@ function display(p, time) {
           ? `Ворота ${i + 1} / ${course.points.length} · Высота ${next[1]} м${lesson === 6 ? " · до 0:55" : ""}`
           : "Финиш";
   if (assessment?.goal) $("#objective").textContent = assessment.goal;
-  else if (session.task && !course.points.length)
+  if (session.sportsMode === "beat" && Number.isFinite(session.interval)) {
+    const d = session.interval * (i + 1) - time;
+    $("#objective").textContent += " · " + d.toFixed(1) + " s";
+    marker.style.scale = String(1 + 0.55 * Math.exp(-12 * d * d));
+  } else marker.style.scale = "";
+  if (session.sportsMode === "pair" && Number.isFinite(session.gap)) {
+    const a = remote.get("pace");
+    $("#objective").textContent +=
+      " · " +
+      Math.hypot(p[0] - a[0], p[1] - a[1], p[2] - a[2]).toFixed(1) +
+      " / " +
+      session.gap +
+      " m";
+  } else if (session.task && !course.points.length)
     $("#objective").textContent = missions[session.task]?.[0] || "Полёт";
   if ((visual.stereo && view === "fpv") || session.independent)
     marker.hidden = true;
@@ -983,7 +1033,10 @@ function display(p, time) {
     (!replay && !network && wallTime > 0.5
       ? " · " + ratio(time, wallTime).toFixed(2) + "×"
       : "");
-  $("#steadyFrame").hidden = !prefs.steady || view !== "fpv";
+  const frame = $("#steadyFrame");
+  frame.hidden = !(prefs.steady || optics.frame) || view !== "fpv";
+  frame.style.width = (optics.frame || 26) + "vmin";
+  frame.style.height = (optics.frame ? optics.frame * 0.7 : 18) + "vmin";
   if (!network) {
     const delta =
       ghost && flight && i ? flight.splits[i - 1] - ghost.splits[i - 1] : null;
@@ -996,6 +1049,7 @@ function display(p, time) {
   }
   $("#telemetry").innerHTML =
     `<span>${icon("Gauge")}${Math.round(p[7] * 3.6)} км/ч</span><span>${icon("ArrowUpFromLine")}${p[1].toFixed(1)} м</span><span>${icon("Battery")}${Math.round(p[8] * 100)}%</span>`;
+  adjustTelemetry($("#telemetry"), p);
   if (!$("#radar").hidden)
     mapCanvas(
       $("#radar"),
@@ -1089,7 +1143,11 @@ function tick(now) {
             perf.add("events", tickAt, tickAt - at);
           pendingInput = [];
         }
-        flight.step(sticks);
+        flight.step(
+          session.sportsMode === "limiter"
+            ? applyLimit(sticks, flight.index, changesByGate)
+            : sticks,
+        );
         saturation(limits, flight.t, stepSize, flight.saturation);
         assessment.fpv = view === "fpv";
         assessment.step(flight, sticks, stepSize);

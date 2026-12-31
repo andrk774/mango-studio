@@ -34,7 +34,7 @@ trap 'kill -TERM "$race" "$server" 2>/dev/null || true' EXIT
 sleep 1
 kill -0 "$server" || { cat "$tmp/app.log"; exit 1; }
 export SCREEN_DIR="$tmp"
-for suite in flash06 electronics flow_tools acceptance06 vault06 engineering06 experiments06 experiments06_panels flight06 lifecycle hub unified studio07 studio_ui workspace07 engineering07 practicum07 flight07 flight-tools flight-energy soak06; do
+for suite in flash06 electronics bench fit group league flow_tools acceptance06 vault06 engineering06 experiments06 experiments06_panels flight06 lifecycle hub unified studio07 studio_ui workspace07 engineering07 practicum07 flight07 flight-tools flight-energy soak06; do
   echo "Chromium · $suite"
   python3 -u "tests/$suite.py"
 done

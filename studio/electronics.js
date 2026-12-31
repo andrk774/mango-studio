@@ -367,7 +367,7 @@ const Electronics = (() => {
         "RC · заряд и разряд",
         "RC · charge and discharge",
         ["R Ω", 1000, 1, 10000, "range"],
-        ["C μF", 100, 1, 1000, "range"],
+        ["C", 100, 1, 1000, "range"],
         ["V", 3, pos],
         ["ms", 100],
       ],
@@ -375,7 +375,7 @@ const Electronics = (() => {
         "Фильтр нижних частот",
         "Low-pass filter",
         ["R Ω", 1000, pos],
-        ["C μF", 1, pos],
+        ["C", 1, pos],
         ["Hz", 100, pos],
         ["f = fc", true],
       ],
@@ -528,50 +528,109 @@ const Electronics = (() => {
         ["OSF", true],
       ],
     };
+    const extra = StudioBench.experiments(tr, Graph);
+    const groups = new Map([[tr("Основы", "Basics"), Object.keys(cases)]]);
+    for (const [key, c] of Object.entries(extra)) {
+      if (!groups.has(c.group)) groups.set(c.group, []);
+      groups.get(c.group).push(key);
+      cases[key] = [c.ru, c.en, ...c.fields];
+    }
     place.insertAdjacentHTML(
       "afterbegin",
       `<details class="eng" id="electronicsLab"><summary>${tr("Опыты · сигналы, питание, шины", "Experiments · signals, power, buses")}</summary>
     <p>${tr("Идеальные модели. Все паспортные значения замените своими. Для отключения R2 или R3 задайте ноль.", "Ideal models. Replace all example ratings with datasheet values. Set R2 or R3 to zero to disconnect.")}</p>
-    <select id="eeTopic" aria-label="Lab">${Object.entries(cases)
-      .map(([k, [ru, en]]) => `<option value="${k}">${tr(ru, en)}</option>`)
-      .join("")}</select>
-    <div class="wrap" id="eeFields"></div><pre id="eeResult" role="status"></pre><div style="max-width:620px" id="eeGraph"></div></details>`,
+    <select id="eeTopic" aria-label="Lab">${Array.from(groups, ([name, keys]) => `<optgroup label="${esc(name)}">${keys.map((k) => `<option value="${k}">${esc(tr(cases[k][0], cases[k][1]))}</option>`).join("")}</optgroup>`).join("")}</select>
+    <div class="wrap" id="eeFields"></div>
+    <div id="eeCap" hidden>
+      <label>${tr("Единица ёмкости", "Capacitance unit")} <select id="eeUnit">
+        <option value="1">${tr("мкФ", "µF")}</option><option value="1000">${tr("мФ", "mF")}</option><option value="0.001">${tr("нФ", "nF")}</option>
+      </select></label>
+      <span id="eeScale" role="status"></span>
+      <button type="button" id="eeUndo" hidden>${tr("Отменить смену единицы", "Undo unit change")}</button>
+    </div>
+    <pre id="eeResult" role="status"></pre><div style="max-width:620px" id="eeGraph"></div></details>`,
     );
     const picker = qs("#eeTopic"),
       fields = qs("#eeFields"),
       out = qs("#eeResult"),
       plot = qs("#eeGraph");
+    const cap = qs("#eeCap"),
+      unit = qs("#eeUnit"),
+      undo = qs("#eeUndo"),
+      scale = qs("#eeScale");
+    let last = 1,
+      previous = 1;
+    unit.onchange = () => {
+      previous = last;
+      last = +unit.value;
+      const ratio = last / previous;
+      scale.textContent =
+        "⚠ C " + (ratio > 1 ? "× " + fmt(ratio) : "÷ " + fmt(1 / ratio));
+      undo.hidden = false;
+      draw();
+    };
+    undo.onclick = () => {
+      last = previous;
+      unit.value = String(previous);
+      scale.textContent = "";
+      undo.hidden = true;
+      draw();
+    };
     function draw() {
       const key = picker.value,
         defs = cases[key].slice(2);
       try {
         const args = all("input,select", fields).map((el, j) => {
           if (el.type === "checkbox") return el.checked;
+          if (el.tagName === "INPUT" && el.type === "text") return el.value;
           if (el.tagName === "SELECT") return defs[j][1][el.selectedIndex];
           check(el.checkValidity(), defs[j][0] + " · " + el.min + "…" + el.max);
           if (el.type === "range") el.nextElementSibling.textContent = el.value;
           return el.valueAsNumber;
         });
-        const { text, series, warn, labels, markers } = model(
-          key,
-          args,
-          secret,
-        );
+        if (!cap.hidden) args[1] *= last;
+        const { text, series, warn, labels, markers, bands, swatches } = extra[
+          key
+        ]
+          ? extra[key].run(...args)
+          : model(key, args, secret);
         out.textContent = text;
         plot.innerHTML = series.length
           ? graph(series, warn, labels, markers)
           : "";
+        if (swatches) {
+          const colors = document.createElement("div");
+          colors.style.display = "grid";
+          colors.style.gridTemplateColumns =
+            "repeat(" + Math.min(12, swatches.length) + ",1fr)";
+          for (const value of swatches) {
+            const chip = document.createElement("span");
+            chip.style.backgroundColor = value;
+            chip.style.height = "2rem";
+            chip.title = value;
+            colors.append(chip);
+          }
+          plot.append(colors);
+        }
+        if (bands) {
+          plot.innerHTML = `<svg viewBox="0 0 340 88" role="img" aria-label="${esc(text)}"><path stroke="#849498" stroke-width="5" d="M0 44h340"/><rect x="36" y="10" width="268" height="68" rx="26" fill="#e4c089"/>${bands.map((color, k) => `<path d="M${[80, 118, 156, 254][k]} 10v68" stroke="${color}" stroke-width="20"/>`).join("")}</svg>`;
+        }
       } catch (e) {
         out.textContent = e.message;
         plot.replaceChildren();
       }
     }
     function load() {
+      cap.hidden = !(picker.value === "filter" || picker.value === "rc");
+      unit.value = "1";
+      last = previous = 1;
+      undo.hidden = true;
+      scale.textContent = "";
       fields.innerHTML = cases[picker.value]
         .slice(2)
         .map(
           ([label, val, min = 0, max = 1e6, type]) =>
-            `<label>${label} ${Array.isArray(val) ? "<select>" + val.map((x) => "<option>" + x + "</option>").join("") + "</select>" : typeof val === "boolean" ? '<input type="checkbox" ' + (val ? "checked" : "") + ">" : `<input required type="${type === "range" ? "range" : "number"}" min="${min}" max="${max}" step="${type ? 1 : "any"}" value="${val}">${type === "range" ? "<output></output>" : ""}`}</label>`,
+            `<label>${label} ${typeof val === "string" ? `<input type="text" required maxlength="1024" value="${esc(val)}">` : Array.isArray(val) ? "<select>" + val.map((x) => "<option>" + x + "</option>").join("") + "</select>" : typeof val === "boolean" ? '<input type="checkbox" ' + (val ? "checked" : "") + ">" : `<input required type="${type === "range" ? "range" : "number"}" min="${min}" max="${max}" step="${type ? 1 : "any"}" value="${val}">${type === "range" ? "<output></output>" : ""}`}</label>`,
         )
         .join("");
       draw();

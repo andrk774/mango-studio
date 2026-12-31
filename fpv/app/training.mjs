@@ -32,6 +32,11 @@ export function saturation(intervals, t, dt, bits) {
     last[1] = t;
   else intervals.push([t - dt, t, bits]);
 }
+// A single freeze costing a second of simulation invalidates a local
+// attempt. Small gaps remain visible in the sector review.
+export function technicalStop(gaps, step) {
+  return gaps.some(([, , missing]) => missing * step >= 1);
+}
 export function missedSteps(gaps, dt, t, step) {
   if (!Number.isFinite(dt) || dt <= 0.1) return;
   const count = Math.floor((dt - 0.1 + 1e-9) / step);
