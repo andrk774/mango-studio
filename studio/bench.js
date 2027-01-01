@@ -812,6 +812,9 @@ const StudioBench = (() => {
     (typeof TimeBench === "undefined" ? require("./benchTime") : TimeBench)(
       env,
     );
+    (typeof ControlBench === "undefined"
+      ? require("./controlBench")
+      : ControlBench)(env);
     return cases;
   }
   return { experiments };

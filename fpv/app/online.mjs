@@ -18,7 +18,7 @@ import {
   qualification,
   phases,
   teams,
-  canStart,
+  canStart,relayOrders,
   validName,
   place,
 } from "./arena-rules.mjs";
@@ -228,6 +228,7 @@ const formatTips = {
     "От 3 до 6 пилотов. Два лучших в квалификации подтверждают готовность перед финалом. Остальные смотрят финал.",
   squads:
     "4 или 6 пилотов. Сумма двух лучших времён в каждой команде. Составы чередуются по порядку входа.",
+  rehearsal:"После прохождения ворот тренировки модель ждёт до 30 секунд. Следующий пилот центрирует стики и подтверждает передачу. Результат вне рейтинга.",
   relay:
     "4 или 6 пилотов. Две команды по порядку входа через одного. На границе этапа следующий пилот получает свежую модель в точке передачи. Нужно не меньше ворот, чем пилотов в команде.",
 };
@@ -259,7 +260,7 @@ export function online(hooks) {
     deadline = 0,
     last = -Infinity,
     following = 0,
-    active = false;
+    active = false, training;
 
   const room = {
     leave() {
@@ -277,15 +278,16 @@ export function online(hooks) {
         socket = null;
       }
       $("#switchPilot")?.remove();
+      $("#handover")?.remove();training=null;
       $("#project")?.remove();
       $("#hud").classList.remove("projection");
       $("#linkStats").hidden = true;
     },
     send(sticks) {
-      if (!active || socket?.readyState !== 1 || performance.now() - last < 24)
+      if ((!active&&training?.waiting!==id) || socket?.readyState !== 1 || performance.now() - last < 24)
         return;
       last = performance.now();
-      send(socket, { type: "input", sticks });
+      send(socket, { type: "input", sticks,leg:training?.leg });
     },
   };
   if (window.studioHost) window.exitStudioRoom = room.leave;
@@ -316,6 +318,10 @@ export function online(hooks) {
       <button id="create" class="orange">Создать комнату</button></div>
       <div class="row line"><b>Комнаты сервера</b><button id="refresh">Обновить</button></div>
       <div id="rooms" aria-live="polite"></div>
+      <details class="study"><summary>Порядок пилотов</summary><p>Строка на пилота, времена этапов в секундах. Пропуск — дефис.</p>
+      <textarea id="orderTimes" rows=3>20 23 21
+21 19 -
+22 20 18</textarea><button id="orderCalc">Сравнить</button><pre id="orderReport"></pre></details>
       <details class="study"><summary>Расписание квалификации</summary>
       <label>Имена через запятую<input id="heatNames" value="Аня, Борис, Вера, Глеб, Дина, Егор, Женя"></label>
       <label>Стартовых мест<input id="seats" type="number" min="2" max="6" value="3"></label>
@@ -326,6 +332,12 @@ export function online(hooks) {
     );
     $("#format").onchange = (e) =>
       ($("#formatTip").textContent = formatTips[e.target.value]);
+    $("#orderCalc").onclick=()=>{
+      try{
+        const rows=$("#orderTimes").value.trim().split("\n").map(line=>line.trim().split(/\s+/).map(Number));
+        $("#orderReport").textContent=relayOrders(rows).map(r=>r.order.map(i=>i+1).join(" → ")+" · "+(r.time??"нет замера")).join("\n");
+      }catch(e){$("#orderReport").textContent=e.message}
+    };
     $("#heats").onclick = () => {
       try {
         const list = qualification(
@@ -451,7 +463,7 @@ export function online(hooks) {
       sessionStorage.setItem(resumeKey, JSON.stringify(credentials));
     } catch {}
     if (m.phase) return;
-    const relay = m.format === "relay",
+    const relay = ["relay","rehearsal"].includes(m.format),
       size = m.players.length / 2,
       gates = course.points.length;
     const ready =
@@ -609,7 +621,20 @@ export function online(hooks) {
       )
       .join("\n");
     $("#projectTimer").textContent = fmt(Math.max(...order.map((p) => p.time)));
-    active = me.driver === id;
+    training=me.training;
+    active = me.driver === id&&!training?.waiting;
+    if(training?.waiting){
+      let btn=$("#handover");
+      if(!btn){
+        btn=document.createElement("button");
+        btn.id="handover";btn.className="glass";
+        btn.style.cssText="pointer-events:auto;position:absolute;top:32%;left:12px;max-width:65vw";
+        $("#hud").append(btn)
+      }
+      btn.disabled=training.waiting!==id||!training.ready;
+      btn.textContent=me.names[me.ids.indexOf(training.waiting)]+" · "+(training.ready?"Стики в центре · принять":"Установите стики в центр");
+      btn.onclick=()=>send(socket,{type:"handover",leg:training.leg})
+    }else $("#handover")?.remove();
     const name = me.names[me.ids.indexOf(me.driver)];
     $("#pilotTag").textContent = watching
       ? "Зритель"
@@ -621,10 +646,13 @@ export function online(hooks) {
       m.players.filter((p) => p !== me),
       m.delay,
     );
-    if (phase === "relay" || watching) {
+    if (phase === "relay" || phase==="rehearsal" || watching) {
       const info = $("#posInfo");
-      info.textContent =
-        (active ? "Ваш этап" : "Пилот · " + name) + "\n" + info.textContent;
+      const transitions=m.players.filter(p=>p.training?.waiting).map(p=>{
+        const receiver=p.names[p.ids.indexOf(p.training.waiting)];
+        return p.name+" · "+receiver+" · "+(p.training.ready?"стики в центре":"ждём нейтраль");
+      });
+      info.textContent = [(active ? "Ваш этап" : "Пилот · " + name),...transitions,info.textContent].join("\n");
     }
   }
   function fail(message) {

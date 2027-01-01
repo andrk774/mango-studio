@@ -18,7 +18,7 @@
   "scripts": {
     "start": "node tools/serve.cjs",
     "build": "node tools/fpv.cjs && node tools/assets.cjs && python3 tools/studio.py",
-    "test": "node --test tests/frame-sample.cjs && node tests/flow.cjs && node tests/graph.cjs && node tests/fpv.mjs && node tests/garage.mjs && node tests/missions.mjs && node tests/engineering06.cjs && node tests/experiments06.cjs && node --test tests/regressions.mjs tests/flight06.mjs",
+    "test": "node --test tests/frame-sample.cjs tests/instruments.cjs tests/replay-tools.mjs && node tests/flow.cjs && node tests/graph.cjs && node tests/fpv.mjs && node tests/garage.mjs && node tests/missions.mjs && node tests/engineering06.cjs && node tests/experiments06.cjs && node --test tests/regressions.mjs tests/flight06.mjs",
     "race": "node dist/race.cjs",
     "test:07": "node tests/time.cjs && node tests/electronics.cjs && node tests/flight-tools.mjs && node tests/handbook07.cjs && node tests/engineering07.cjs && node tests/practicum07.cjs && node --test tests/flight07.mjs && node tests/flight07-room.mjs && node tests/bench.cjs && node tests/sectors.mjs && node tests/fit.cjs && node tests/league.mjs && node tests/coaching.mjs",
     "test:cache": "node tests/cache06.cjs",

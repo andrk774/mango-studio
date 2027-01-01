@@ -312,6 +312,7 @@ function gallery() {
   );
 }
 function renderGraph(action) {
+  const wiringMaps = new Map();
   const raw = read(localKey("draft"), null, {});
   let saved = readFlowProject(raw);
   if (raw && !saved) {
@@ -382,6 +383,7 @@ function renderGraph(action) {
           instruction07("Открыть JSON", "Open JSON"),
         ) +
         cmd("export", "Download", "JSON") +
+        cmd("estimateBank", "Download", "Смета Bank") +
         cmd(
           "workspaceCopy",
           "Download",
@@ -571,6 +573,12 @@ function renderGraph(action) {
     } catch (e) {
       toast(e.message);
     }
+  });
+  bind("#estimateBank", () => {
+    const counts = new Map();
+    for(const node of p.nodes) counts.set(node.type,(counts.get(node.type) || 0)+1);
+    const items = [...counts].map(([name, qty]) => ({name,qty,unit:"шт"}));
+    download("flow-budget.json",JSON.stringify({format:"MangoStudio/BOM1",items},null,2));
   });
   bind("#export", () => download("MangoFlow.json", JSON.stringify(p, null, 2)));
   bind("#import", () => {
@@ -1552,7 +1560,9 @@ function renderGraph(action) {
       e.target.value = p.board;
       let copy;
       try {
-        copy = E.reassign(p, key);
+        const review = E.reviewBoard(p,key,wiringMaps.get(key));
+        copy = review.candidate;
+        if(review.warnings.length)toast("⚠ "+review.warnings.join(" · "));
       } catch (err) {
         return toast(err.message);
       }
@@ -1580,9 +1590,9 @@ function renderGraph(action) {
               (board[bus] || "—"),
           );
       try {
-        Graph.plan(copy);
+        changes.push(...E.reviewBoard(p,key,wiringMaps.get(key)).warnings);
       } catch (e) {
-        changes.push("⚠ " + e.message);
+        return toast(e.message);
       }
       if (
         confirm(
@@ -1594,9 +1604,26 @@ function renderGraph(action) {
         )
       )
         commit(() => {
+          wiringMaps.set(p.board,E.maps(p));
           p = copy;
         });
     };
+    side.insertAdjacentHTML("beforeend",`<details id="profilesCheck"><summary>GPIO · ${tr("Все профили","All profiles")}</summary>
+    <p>${tr("Карты выводов запоминаются при смене платы до закрытия редактора. SIM — только симуляция. GPIO — проверка назначений, без прошивки.","Pin maps last until closing this editor. SIM means simulation only. GPIO checks assignments only.")}</p>
+    ${Object.keys(Graph.boards).map(k=>`<label><input data-check-board type="checkbox" checked value="${k}">${k}</label>`).join("")}
+    <button type="button" id="resetMaps">↺ GPIO</button>
+    <div>V <input id="codeV" type="number" step="any" value="2"> Vref <input id="refV" type="number" step="any" value="5"> bits <input id="codeBits" type="number" value="10"></div>
+    <pre style="white-space:pre-wrap" id="pinReport"></pre></details>`);
+    const profiles=qs("#profilesCheck");
+    function inspectProfiles(){
+      if(!profiles.open)return;
+      const {lines,common}=E.boardSummary(p,all("[data-check-board]:checked",profiles).map(el=>el.value));
+      let adc;
+      try{adc=E.threshold(...["codeV","refV","codeBits"].map(k=>qs("#"+k).valueAsNumber))}catch(err){adc=err.message}
+      qs("#pinReport").textContent="ADC "+adc+" · ∩ "+(common.join(", ")||"—")+"\n"+lines.join("\n");
+    }
+    profiles.ontoggle=profiles.oninput=inspectProfiles;
+    bind("#resetMaps",()=>{wiringMaps.clear();toast("GPIO ↺")});
     bind("#remove", () =>
       commit(() => {
         p.nodes = p.nodes.filter((a) => a !== n);

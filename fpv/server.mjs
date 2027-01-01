@@ -19,7 +19,7 @@ import {
   validName,
   validSticks,
   canStart,
-  legIndex,
+  legIndex,trainingRelay,checkpoint,relayInput,acceptRelay,
   teams,
   place,
   teamStandings,
@@ -225,7 +225,7 @@ function start(room, racers, phase) {
   room.start = performance.now() + (phase === "final" ? 8000 : 3000);
   room.next = room.start;
   room.last = 0;
-  const relay = phase === "relay";
+  const relay = phase === "relay" || phase === "rehearsal";
   const crews = relay
     ? teams.map((_, i) => racers.filter((p, k) => k % 2 === i))
     : racers.map((p) => [p]);
@@ -240,6 +240,7 @@ function start(room, racers, phase) {
   for (const e of room.entries) {
     // The authoritative simulation uses the same conservative boxes as solo flight.
     e.flight.addObstacles(room.course.objects);
+    if(phase==="rehearsal")e.training=trainingRelay(e.crew.map(p=>p.id),e.flight.gates.length);
     e.frames.push([0, ...e.flight.pose()]);
     event(room, e, "Стартовый список");
   }
@@ -274,7 +275,7 @@ function leave(p) {
 }
 function driver(entry) {
   const { flight: f, crew } = entry;
-  return crew[legIndex(f.index, f.gates.length, crew.length)];
+  return crew[entry.training?.leg??legIndex(f.index, f.gates.length, crew.length)];
 }
 function snapshot(e) {
   return {
@@ -283,6 +284,7 @@ function snapshot(e) {
     names: e.crew.map((p) => p.name),
     ids: e.crew.map((p) => p.id),
     driver: driver(e).id,
+    training:e.training,
     model: driver(e).id,
     pose: e.flight.pose(),
     time: e.flight.t,
@@ -295,7 +297,7 @@ function complete(room, players, now) {
   players.sort(place);
   const positions = ranks(players, stepSize);
   players.forEach((p, i) => {p.rank = positions[i]; p.phase=room.phase;});
-  scores.record(
+  if(room.phase!=="rehearsal")scores.record(
     room.track,
     players,
     room.format === "relay",
@@ -402,8 +404,14 @@ function simulate(room, now) {
       if (e.flight.end) continue;
       const p = driver(e),
         index = e.flight.index;
-      if (!p.room) e.flight.end = "Отключение";
+      const training=e.training;
+      if(training?.waiting){
+        e.flight.t+=stepSize;
+        if(e.flight.t-training.at>30)e.flight.end="Время смены";
+      }
+      else if (!p.room) e.flight.end = "Отключение";
       else e.flight.step(p.until || now - p.seen > 500 ? zero : p.sticks);
+      if(training)checkpoint(training,e.flight.index,e.flight.t,!!e.flight.end);
       if (e.flight.index !== index)
         event(room, p, "Ворота №" + e.flight.index + " · " + fmt(e.flight.t));
       if (!e.flight.end && driver(e) !== p) nextRelayModel(room, e);
@@ -429,6 +437,11 @@ function simulate(room, now) {
   }
   if (now - room.last < 32) return;
   room.last = now;
+  for(const entry of room.entries){
+    if (!entry.training?.waiting) continue;
+    const next=entry.crew.find(p=>p.id===entry.training.waiting);
+    if (!next || next.until || !(now-next.neutralAt<350)) entry.training.ready=false;
+  }
   const players = room.entries.map(snapshot);
   const connections = pilots(room).map(signal);
   for (const p of room.group)
@@ -629,10 +642,24 @@ wss.on("connection", (ws, req) => {
       if (
         list[0] === p &&
         canStart(r.format, list.length) &&
-        (r.format !== "relay" || r.course.points.length >= list.length / 2) &&
+        (!["relay","rehearsal"].includes(r.format) || r.course.points.length >= list.length / 2) &&
         list.every((q) => !q.until && q.category === r.category)
       )
         start(r, list, r.format === "tournament" ? "qualification" : r.format);
+    }
+    if(r.phase==="rehearsal" && r.entries && (m.type==="input"||m.type==="handover")){
+      const entry=r.entries.find(e=>e.crew.includes(p));
+      if(!entry || entry.flight.end)return;
+      const state=entry.training;
+      if(m.type==="handover"){
+        if(!p.until&&now-p.neutralAt<350&&acceptRelay(state,p.id,m.leg,entry.flight.t)){
+          nextRelayModel(r,entry);
+          event(r,p,"Принял модель · этап "+(state.leg+1)+" · ворота "+state.gate+" · "+fmt(entry.flight.t));
+        }
+      }else if(relayInput(state,p.id,m.leg,m.sticks)){
+        p.sticks=m.sticks;p.seen=now;
+      }else if(state.waiting===p.id&&state.ready&&state.leg===m.leg&&validSticks(m.sticks))p.neutralAt=now;
+      return;
     }
     if (
       m.type === "input" &&

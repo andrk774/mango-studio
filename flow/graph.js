@@ -1367,6 +1367,7 @@ const Graph = (() => {
     };
   }
   return {
+    isI2C: (type) => Object.hasOwn(bus,type),
     cloudBody,
     programId,
     boards,

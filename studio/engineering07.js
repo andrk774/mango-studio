@@ -589,16 +589,145 @@ const FlowMeter = (() => {
     }
     return { wh, gaps, missingMs };
   }
-  function capture(rows, threshold, before, after) {
-    const at = rows.findIndex(
-      (r, i) =>
-        i > 0 &&
-        r[1] !== null &&
-        rows[i - 1][1] !== null &&
-        rows[i - 1][1] < threshold &&
-        r[1] >= threshold,
+  function scope(
+    rows,
+    {
+      level = 1,
+      edge = "↑",
+      gap = Infinity,
+      depth = 200,
+      pre = 25,
+      width = 0,
+      hold = 0,
+      bit = 0,
+      band = 0,
+    } = {},
+  ) {
+    if (
+      !Number.isInteger(depth) ||
+      depth < 2 ||
+      depth > 4096 ||
+      pre < 0 ||
+      pre >= 100 ||
+      bit < 0 ||
+      !Number.isInteger(bit) ||
+      bit > 4096
+    )
+      throw Error("2…4096 · 0 ≤ % < 100");
+    const lead = Math.floor((depth * pre) / 100),
+      hits = [],
+      eyes = [];
+    let last = -Infinity,
+      pending = -1,
+      firstBad = null;
+    function accept(i) {
+      if (rows[i][0] - last < hold) return;
+      last = rows[i][0];
+      const from = Math.max(0, i - lead),
+        data = rows.slice(from, i + depth - lead);
+      hits.push({ at: i, from, data, complete: data.length === depth });
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const [t, a, b] = rows[i],
+        p = rows[i - 1];
+      if (
+        firstBad === null &&
+        Number.isFinite(a) &&
+        Number.isFinite(b) &&
+        Math.abs(a - b) > band
+      )
+        firstBad = i;
+      if (
+        !p ||
+        !Number.isFinite(a) ||
+        !Number.isFinite(p[1]) ||
+        t - p[0] > gap
+      ) {
+        pending = -1;
+        continue;
+      }
+      const up = p[1] < level && a >= level,
+        down = p[1] >= level && a < level;
+      if (!up && !down) continue;
+      if ((edge === "↑" && up) || (edge === "↓" && down)) {
+        if (width) pending = i;
+        else accept(i);
+      } else if (pending >= 0) {
+        if (t - rows[pending][0] < width) accept(pending);
+        pending = -1;
+      }
+    }
+    if (bit > 1)
+      for (let i = 0; i + bit <= rows.length; i += bit)
+        eyes.push(rows.slice(i, i + bit));
+    return { hits, eyes, firstBad };
+  }
+  function scopeGraph(data, band, mark, trigger) {
+    const curves = data.slice(-20);
+    if (!curves.length) return "";
+    const n = Math.max(...curves.map((a) => a.length));
+    const all = curves
+      .flatMap((a) =>
+        a.flatMap(([, x, b]) => [
+          x,
+          b == null ? null : b + band,
+          b == null ? null : b - band,
+        ]),
+      )
+      .filter(Number.isFinite);
+    let low = Infinity,
+      high = -Infinity;
+    for (const x of all) {
+      low = Math.min(low, x);
+      high = Math.max(high, x);
+    }
+    const point = (i) => 10 + (460 * i) / Math.max(1, n - 1);
+    function path(rows, col, bias, color, opacity) {
+      let d = "",
+        pen = false;
+      rows.forEach((r, i) => {
+        if (!Number.isFinite(r[col])) {
+          pen = false;
+          return;
+        }
+        d +=
+          (pen ? "L" : "M") +
+          point(i) +
+          " " +
+          (130 - (120 * (r[col] + bias - low)) / (high - low || 1));
+        pen = true;
+      });
+      return (
+        '<path fill="none" stroke="' +
+        color +
+        '" opacity="' +
+        opacity +
+        '" d="' +
+        d +
+        '"/>'
+      );
+    }
+    const line = (x, color) =>
+      x == null || x < 0 || x >= n
+        ? ""
+        : '<path stroke="' + color + '" d="M' + point(x) + ' 5v130"/>';
+    return (
+      '<svg viewBox="0 0 480 140" style="background:#112d39">' +
+      curves
+        .map((a, i) => path(a, 1, 0, "#61fbd1", (i + 1) / curves.length))
+        .join("") +
+      [band, -band]
+        .map((b) => path(curves.at(-1), 2, b, "#ffc35e", 1))
+        .join("") +
+      line(trigger, "#9dcfff") +
+      line(mark, "#ff5e54") +
+      "</svg>"
     );
-    if (at < 0) return [];
+  }
+  function capture(rows, threshold, before, after, gap = Infinity, edge = "↑") {
+    const at = scope(rows, { level: threshold, gap, edge, depth: 2 }).hits[0]
+      ?.at;
+    if (at == null) return [];
     const t = rows[at][0];
     return rows.filter((r) => r[0] >= t - before && r[0] <= t + after);
   }
@@ -793,7 +922,18 @@ void loop(){
 `
     );
   }
-  return { parse, accuracy, energy, capture, spectrum, lag, uart, sketch };
+  return {
+    parse,
+    accuracy,
+    energy,
+    capture,
+    scope,
+    scopeGraph,
+    spectrum,
+    lag,
+    uart,
+    sketch,
+  };
 })();
 if (typeof module !== "undefined") module.exports.meter = FlowMeter;
 
@@ -815,6 +955,12 @@ function measurementLab(project, serialText = "") {
   <div class="wrap">${field("Gap", "Δ max, ms", 1800000, 0)}${button("meterWh", "W → Wh")}</div>
   <div class="wrap">${field("Level", tr("Фронт", "Rising"), 1)}${field("Before", tr("До, мс", "Before, ms"), 10, 0)}${field("After", tr("После, мс", "After, ms"), 20, 0)}${button("meterTrigger", tr("Импульс CSV", "Pulse CSV"))}</div>
   ${button("meterSavePulse", tr("Записать импульс в опыты", "Save pulse in experiments"))}
+  <details><summary>${tr("Развёртка и маска по каналу B", "Scope and mask from B")}</summary>
+  <div class="wrap"><label>${tr("Направление", "Edge")} <select id="meterEdge"><option>↑</option><option>↓</option></select></label>
+  ${field("Depth", "N", 200, 2)}${field("Pre", "← %", 25, 0)}${field("Width", "< ms (0=off)", 0, 0)}${field("Hold", "Holdoff ms", 0, 0)}
+  ${field("Band", "B ±", 0.1, 0)}${field("Bit", "N/bit (0=off)", 0, 0)}
+  <label><input id="meterStack" type="checkbox" checked>${tr("Наложение до 20 захватов", "Stack up to 20 captures")}</label>
+  ${button("meterSweep", tr("Развёртка", "Sweep"))}</div><div id="meterTrace"></div></details>
   <pre role="status" id="meterStatus"></pre>
   <details ${serialText ? "open" : ""}><summary>INA219 · SCD4x · VL53L1X</summary>
   <p>ESP32 DevKit · I²C 3.3 V · SDA 21 · SCL 22 · UART 115200 · ${tr("Программы для испытаний. Измерения на стенде не проверены. Для VL53L1X нужна библиотека Pololu.", "Test sketches. No hardware validation. VL53L1X requires the Pololu library.")}</p>
@@ -968,12 +1114,55 @@ function measurementLab(project, serialText = "") {
       " ms"
     );
   });
+  run("Sweep", () => {
+    const rows = m.parse(csv.value),
+      band = val("Band");
+    const { hits, eyes, firstBad } = m.scope(rows, {
+      level: val("Level"),
+      edge: $("Edge").value,
+      gap: val("Gap"),
+      depth: val("Depth"),
+      pre: val("Pre"),
+      hold: val("Hold"),
+      width: val("Width"),
+      bit: val("Bit"),
+      band,
+    });
+    const hit = hits.at(-1);
+    const stack = eyes.length ? eyes : hits.map((h) => h.data);
+    if (!stack.length) stack.push(rows);
+    const base = eyes.length
+      ? rows.length - (rows.length % val("Bit")) - val("Bit")
+      : (hit?.from ?? 0);
+    $("Trace").innerHTML =
+      m.scopeGraph(
+        $("Stack").checked ? stack : stack.slice(-1),
+        band,
+        firstBad == null ? null : firstBad - base,
+        eyes.length ? null : hit?.at - base,
+      ) + (firstBad !== null ? m.scopeGraph([rows], band, firstBad) : "");
+    return (
+      "×" +
+      hits.length +
+      " · " +
+      (hit
+        ? hit.data.length +
+          " / " +
+          val("Depth") +
+          (hit.complete ? " ✓" : tr(" неполный", " partial"))
+        : tr("Нет фронта", "No edge")) +
+      " · Δ>B " +
+      (firstBad == null ? "—" : rows[firstBad][0] + " ms")
+    );
+  });
   function pulse() {
     const rows = m.capture(
       m.parse(csv.value),
       val("Level"),
       val("Before"),
       val("After"),
+      val("Gap"),
+      $("Edge").value,
     );
     if (!rows.length) throw Error(tr("Нет фронта", "No rising edge"));
     return {
@@ -993,7 +1182,8 @@ function measurementLab(project, serialText = "") {
     const { data, range } = pulse();
     const r = record(data);
     r.Method = [
-      "↑ " +
+      $("Edge").value +
+        " " +
         val("Level") +
         " · −" +
         val("Before") +

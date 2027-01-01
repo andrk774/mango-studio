@@ -1,3 +1,4 @@
+import {editPanel,editRoom} from "./edit-room.mjs";
 import { replayOptions, setupReplay, tiltPreview } from "./optics.mjs";
 import { visual } from "./worlds.mjs";
 import { charts } from "./coaching.mjs";
@@ -304,7 +305,7 @@ export function topClips(records) {
     })
     .slice(0, 5);
 }
-export function replayTools(r, replay, t, records, jump) {
+export function replayTools(r, replay, t, records, jump,thumbnail) {
   const english = document.documentElement.lang === "en";
   const candidates = records.filter(
     (v) =>
@@ -331,6 +332,7 @@ export function replayTools(r, replay, t, records, jump) {
     <pre id="swaps"></pre><label>Штрафы, с через пробел · пробный расчёт без изменения протокола<input id="judgeSec" maxlength="256"></label>
     <p id="judgeResult"></p></details>
     ${replayOptions(r)}
+    ${editPanel}
     ${r.score ? "<p>" + escape(r.score) + "</p>" : ""}
     ${r.issue ? `<p class="alert">${escape(r.issue)} · ${fmt(r.time)}</p><button data-lesson="${lessonFor(r.issue)}">Отработать · ${lessons[lessonFor(r.issue)][0]}</button>` : ""}
     ${report(r)}
@@ -367,6 +369,7 @@ export function replayTools(r, replay, t, records, jump) {
     },
     done,
   );
+  editRoom(r,replay,jump,thumbnail);
   $("#reviewBack").onclick = done;
   $("#swaps").textContent =
     "Смена лидерства относительно других повторов по воротам · " +

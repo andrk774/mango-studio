@@ -137,8 +137,121 @@ const Engineering = ((G) => {
           : 2;
     for (const n of [...copy.nodes].sort((a, b) => rank(a.type) - rank(b.type)))
       if (!n.locked) n.pins = G.node(base, n.type, 0, 0).pins;
-    if (copy.nodes.some((n) => n.locked)) G.plan(copy);
+    G.plan(copy);
     return copy;
+  }
+  function threshold(volts, reference, bits) {
+    if (
+      ![volts, reference].every(Number.isFinite) ||
+      !(reference > 0 && volts >= 0 && volts <= reference) ||
+      !Number.isInteger(bits) ||
+      bits < 1 ||
+      bits > 24
+    )
+      throw Error("ADC · 0 ≤ V ≤ Vref");
+    return Math.round((volts / reference) * (2 ** bits - 1));
+  }
+  function maps(p) {
+    return Object.fromEntries(
+      p.nodes.map((n) => [n.id, { type: n.type, pins: n.pins.slice() }]),
+    );
+  }
+  function reviewBoard(p, key, saved) {
+    const b = G.boards[key],
+      warnings = [];
+    let candidate;
+    if (saved) {
+      candidate = structuredClone(p);
+      candidate.board = key;
+      for (const n of candidate.nodes) {
+        const entry = saved[n.id];
+        if (entry?.type !== n.type || entry.pins.length !== n.pins.length)
+          throw Error("#" + n.id + " · новая карта GPIO");
+        n.pins = entry.pins.slice();
+      }
+    } else candidate = reassign(p, key);
+    G.plan(candidate);
+    const ids = new Map(p.nodes.map((n) => [n.id, n]));
+    const bus = {};
+    for (const n of candidate.nodes) {
+      if (
+        n.type === "threshold" &&
+        n.value > b.max &&
+        p.edges.some(
+          ([from, to]) => to === n.id && ids.get(from)?.type === "analog",
+        )
+      )
+        warnings.push("#" + n.id + " · ADC " + n.value + " > " + b.max);
+      if (G.isI2C(n.type))
+        for (const pin of b.i2c ?? [])
+          (bus[pin] ??= []).push("#" + n.id + " " + n.type);
+    }
+    const free = peripherals.filter((type) => {
+      const example = { ...candidate, nodes: [...candidate.nodes] };
+      try {
+        G.node(example, type, 0, 0);
+        G.plan(example);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    return { candidate, warnings, bus, free, simulation: !b.fqbn };
+  }
+  const peripherals = Object.keys(G.def).filter(
+    (type) => G.channels(type) || G.isI2C(type),
+  );
+  function boardSummary(p, keys) {
+    const common = new Set(keys.length ? peripherals : []),
+      lines = [];
+    for (const key of keys) {
+      let ok = [];
+      try {
+        const { candidate, warnings, bus, free, simulation } = reviewBoard(
+          p,
+          key,
+        );
+        ok = free;
+        lines.push(
+          key +
+            " · " +
+            (simulation ? "SIM" : "GPIO") +
+            " · " +
+            candidate.nodes
+              .map(
+                (n) =>
+                  "#" +
+                  n.id +
+                  " " +
+                  n.type +
+                  (n.pins.length ? " → " + n.pins : ""),
+              )
+              .join(", ") +
+            " " +
+            warnings.join(" ") +
+            " " +
+            Object.entries(bus)
+              .map(([pin, list]) => "GPIO " + pin + " " + list.join(", "))
+              .join(" · "),
+        );
+      } catch (e) {
+        // A joint allocation failure does not mean every peripheral is incompatible.
+        const blocks = p.nodes.map((n) => {
+          const label = "#" + n.id + " " + n.type;
+          try {
+            reassign({ ...p, nodes: [n], edges: [] }, key);
+            return label + " ✓";
+          } catch (reason) {
+            return label + " × " + reason.message;
+          }
+        });
+        lines.push(
+          key + " ⚠ " + e.message + " · по отдельности · " + blocks.join(", "),
+        );
+      }
+      for (const k of common) if (!ok.includes(k)) common.delete(k);
+    }
+    return { common: [...common], lines };
   }
   function issues(p) {
     const items = [],
@@ -766,6 +879,10 @@ const Engineering = ((G) => {
     paste,
     copyParams,
     reassign,
+    threshold,
+    maps,
+    reviewBoard,
+    boardSummary,
     issues,
     bounds,
     signals,

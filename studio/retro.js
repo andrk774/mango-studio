@@ -229,6 +229,7 @@ function beacons() {
   ${button("mazeGenerate", tr("Создать вместо текущей", "Replace with generated map"))}
   <p>${tr("В Robot откройте «Карта Retro», чтобы проехать по сохранённому лабиринту.", "Open Retro map in Robot to drive the saved maze.")}</p></div>`,
   );
+  GridGames.mirrors();
   const possible = () => !!mazeSteps([...walls]);
   const levels = get("levels06", []).filter(
     (r) => r?.name && validMaze(r.walls),

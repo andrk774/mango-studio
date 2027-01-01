@@ -108,14 +108,16 @@ function valley(p, map, low) {
   const grid = new Int16Array(raw.buffer),
     n = 193,
     half = 96;
-  const base = grid[half * n + half],
+  // A missing HGT sample is never a deep canyon. Keep raw elevations intact.
+  const measured = (i) => grid[i] === -32768 ? undefined : grid[i];
+  const base = measured(half * n + half) ?? grid.find(v=>v!==-32768) ?? 0,
     scale = alps ? 0.048 : 0.052;
   const detail = 3.85;
   const alt = (x, z) => {
     const col = clamp(Math.round(x / detail) + half, 0, n - 1),
       row = clamp(Math.round(z / detail) + half, 0, n - 1);
     const blend = clamp((Math.max(Math.abs(x), Math.abs(z)) - 63) / 45, 0, 1);
-    return ((grid[row * n + col] - base) * scale + (alps ? 3 : 6)) * blend;
+    return (((measured(row * n + col) ?? base) - base) * scale + (alps ? 3 : 6)) * blend;
   };
   const field = new T.PlaneGeometry(
     detail * (n - 1),

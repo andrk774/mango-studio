@@ -622,7 +622,7 @@ const Electronics = (() => {
       `<details class="eng" id="electronicsLab"><summary>${tr("Опыты · сигналы, питание, шины", "Experiments · signals, power, buses")}</summary>
     <p>${tr("Идеальные модели. Все паспортные значения замените своими. Для отключения R2 или R3 задайте ноль.", "Ideal models. Replace all example ratings with datasheet values. Set R2 or R3 to zero to disconnect.")}</p>
     <select id="eeTopic" aria-label="Lab">${Array.from(groups, ([name, keys]) => `<optgroup label="${esc(name)}">${keys.map((k) => `<option value="${k}">${esc(tr(cases[k][0], cases[k][1]))}</option>`).join("")}</optgroup>`).join("")}</select>
-    <div class="wrap" id="eeFields"></div>
+    <div class="wrap" id="eeFields"></div><button id="canPlay" hidden></button>
     <label hidden id="eeWave">WAV · PCM 16-bit ≤ 8 MB <input type="file" accept=".wav" id="eeFile"></label><div id="eeCap" hidden>
       <label>${tr("Единица ёмкости", "Capacitance unit")} <select id="eeUnit">
         <option value="1">${tr("мкФ", "µF")}</option><option value="1000">${tr("мФ", "mF")}</option><option value="0.001">${tr("нФ", "nF")}</option>
@@ -682,6 +682,27 @@ const Electronics = (() => {
         file.value = "";
       }
     };
+    const play=qs("#canPlay");
+    let clock=null;
+    function stopBits(){
+      clearInterval(clock);
+      clock=null;
+      play.textContent="▶ CAN";
+    }
+    play.onclick=()=>{
+      if(clock!==null)return stopBits();
+      const inputs=all("input,select",fields);
+      const bit=inputs[9];
+      inputs[7].checked=false;
+      bit.value="1";
+      draw();
+      play.textContent="⏸ CAN";
+      clock=setInterval(()=>{
+        if(!fields.isConnected||bit.valueAsNumber>=Number(bit.max))return stopBits();
+        bit.stepUp();
+        draw();
+      },250);
+    };
     function draw() {
       const key = picker.value,
         defs = cases[key].slice(2);
@@ -708,10 +729,15 @@ const Electronics = (() => {
           dial,
           ticks,
           table,
-          radius,
+          radius,maxBit,
         } = extra[key]
           ? extra[key].run(...args, ...(key === "waveMeter" ? [recording] : []))
           : model(key, args, secret);
+        if(maxBit){
+          const slider=all("input,select",fields)[9];
+          slider.max=maxBit;
+          if(args[9]>maxBit)return draw();
+        }
         out.textContent = text;
         plot.dataset.key = key;
         plot.innerHTML = series.length
@@ -764,6 +790,8 @@ const Electronics = (() => {
       }
     }
     function load() {
+      stopBits();
+      play.hidden=picker.value!=="canBus";
       generation++;
       file.value = "";
       recording = null;
@@ -784,7 +812,7 @@ const Electronics = (() => {
     }
     NetworkTrace.mount(place);
     picker.onchange = load;
-    fields.oninput = draw;
+    fields.oninput = ()=>{stopBits();draw()};
     load();
   }
   return { ui, model, graph, led, uart, logic };

@@ -16,33 +16,7 @@ const stamp = (seconds) => {
 export function subtitles(record, from = 0, to = record.time) {
   if (!(from >= 0 && from < to && to <= record.time))
     throw Error("Проверьте границы фрагмента");
-  const events = [
-    ...(record.marks || []),
-    ...record.splits.map((at, i) => ({ at, text: "Ворота №" + (i + 1) })),
-  ];
-  return (
-    "WEBVTT\n\n" +
-    events
-      .filter(({ at }) => at >= from && at <= to)
-      .sort((a, b) => a.at - b.at)
-      .map(({ at, text }) => {
-        // Keep the exact gate time even on the final frame. WebVTT
-        // requires a positive cue duration, including after ms rounding.
-        return (
-          stamp(at - from) +
-          " --> " +
-          stamp(Math.max(at + 0.001, Math.min(to, at + 1.75)) - from) +
-          "\n" +
-          text
-            .replace(/[\r\n\0]+/g, " ")
-            .replaceAll("&", "&amp;")
-            .replaceAll("<", "&lt;")
-            .replaceAll(">", "&gt;") +
-          "\n\n"
-        );
-      })
-      .join("")
-  );
+  return editVtt(cutList(record, [{ from, to }]));
 }
 export function percentile(samples, q) {
   const a = [...samples].sort((x, y) => x - y);
@@ -159,4 +133,105 @@ export function reportTrace(r) {
         "</details>"
       : "")
   );
+}
+
+export function cutList(record, segments, exclude = []) {
+  if (
+    !Array.isArray(segments) ||
+    !segments.length ||
+    segments.length > 64 ||
+    !Array.isArray(exclude) ||
+    exclude.some((i) => !Number.isInteger(i) || !record.marks?.[i])
+  )
+    throw Error("1…64 фрагмента · проверьте список пометок");
+  const cuts = [],
+    cues = [];
+  let time = 0;
+  const events = [
+    ...(record.marks ?? []).flatMap(({ at, text }, i) =>
+      exclude.includes(i) ? [] : [{ at, text, line: 80 }],
+    ),
+    ...record.splits.map((at, i) => ({
+      at,
+      text: "Ворота №" + (i + 1),
+      line: 90,
+    })),
+  ];
+  for (const { from, to, speed = 1 } of segments) {
+    if (
+      ![from, to, speed].every(Number.isFinite) ||
+      !(
+        0 <= from &&
+        from < to &&
+        to <= record.time &&
+        0.1 <= speed &&
+        speed <= 4
+      )
+    )
+      throw Error("0 ≤ A < B ≤ " + record.time + " · 0.1…4×");
+    const start = time;
+    time += (to - from) / speed;
+    cuts.push({ from, to, speed, start, stop: time });
+    for (const event of events)
+      if (
+        event.at >= from &&
+        (event.at < to || (to === record.time && event.at === to))
+      ) {
+        const at = start + (event.at - from) / speed;
+        cues.push({
+          ...event,
+          at,
+          end: Math.max(at + 0.001, Math.min(time, at + 1.75 / speed)),
+        });
+      }
+  }
+  return { cuts, time, cues: cues.sort((a, b) => a.at - b.at) };
+}
+export function sourceTime(list, t) {
+  if (!Number.isFinite(t) || t < 0 || t > list.time) throw Error("t");
+  const c = list.cuts.find((c) => t < c.stop) ?? list.cuts.at(-1);
+  return Math.min(c.to, c.from + (t - c.start) * c.speed);
+}
+export function editVtt(list) {
+  return (
+    "WEBVTT\n\n" +
+    list.cues
+      .map(
+        (c) =>
+          stamp(c.at) +
+          " --> " +
+          stamp(c.end) +
+          " line:" +
+          c.line +
+          "%\n" +
+          c.text
+            .replace(/[\r\n\0]+/g, " ")
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;") +
+          "\n\n",
+      )
+      .join("")
+  );
+}
+export async function sourceId(r) {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([
+      r.time,
+      r.course,
+      r.config,
+      r.frames,
+      r.splits,
+      (r.marks ?? []).map(({ at, text }) => [at, text]),
+    ]),
+  );
+  if (!globalThis.crypto?.subtle)
+    throw Error("SHA-256 · откройте на localhost или HTTPS");
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash, (n) => n.toString(16).padStart(2, "0")).join("");
+}
+export async function importEdit(r, value) {
+  if (value?.source !== (await sourceId(r)))
+    throw Error("Исходный полёт или пометки отличаются");
+  return cutList(r, value.cuts, value.exclude);
 }

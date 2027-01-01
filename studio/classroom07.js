@@ -218,7 +218,13 @@ const Classroom07 = (() => {
  <p>Для проектора откройте отдельный скачанный файл. Он содержит только условие и код урока.</p>
  <details><summary>Преподаватель · раздать задание</summary>
  <p>Исходная схема попадёт в файл ученика. Выберите заготовку без готового решения. Имя, заметки и история удаляются.</p>
- <div class="wrap">${button("starter07", "Взять текущую схему")}${button("template07", "Скачать урок JSON")}${button("offline07", "Комплект ZIP")}</div><pre id="starterView"></pre></details>
+ <div class="wrap">${button("starter07", "Взять текущую схему")}${button("template07", "Скачать урок JSON")}${button("offline07", "Комплект ZIP")}</div><fieldset><legend>Открытый практикум · Super Bot</legend>
+ <label>Тема <input id="clubTitle" maxlength="40" value="Кнопка и светодиод"></label>
+ <label>Редакция <input id="clubVersion" type="number" min="1" max="9999" value="1"></label>
+ <label>Минут <input id="clubTime" type="number" min="5" max="240" value="45"></label>
+ <label>Уровень <select id="clubLevel"><option value="1">Базовый</option><option value="2">Продолжение</option></select></label>
+ <p>В файл попадут только эти поля, код урока, открытая инструкция и список типов блоков. При изменении урока увеличьте редакцию.</p>
+ ${button("club07","Выгрузить для кружка")}</fieldset><pre id="starterView"></pre></details>
  <div class="wrap"><label>Загрузить урок <input type=file id="loadLesson" accept=".json"></label>${button("openLesson", "Открыть заготовку")}${button("ready07", "Готовность класса")}</div>
  <details open><summary>Ученик · текущая схема</summary>
  <div class="wrap"><input placeholder="Код ученика" maxlength=32 id="student07">${button("verify07", "Проверить")}${button("work07", "Сдать JSON")}</div>
@@ -253,6 +259,7 @@ const Classroom07 = (() => {
  <div class="wrap"><label>Команда <input id="teamCode" maxlength=32></label><select aria-label="Тема" id="selectTopic"></select>${button("bookTopic", "Занять место")}${button("cancelTopic", "Снять запись")}</div><pre id="bookings"></pre></details>
  <output role=status id="answer07"></output></div>`,
     );
+    StudioDesk.mentors();
     const out = qs("#answer07"),
       id = qs("#lessonId"),
       pattern = qs("#expected07"),
@@ -472,6 +479,18 @@ const Classroom07 = (() => {
       sync();
       dismiss();
       openProject(l.starter, "Урок " + l.id);
+    });
+    action("club07", () => {
+      const { id, starter } = sync();
+      const title = qs("#clubTitle").value.trim();
+      const edition = +qs("#clubVersion").value, minutes = +qs("#clubTime").value;
+      check(title && Number.isInteger(edition) && edition >= 1 && edition <= 9999 &&
+        Number.isInteger(minutes) && minutes >= 5 && minutes <= 240);
+      download("open-lesson.json",json({
+        format:"MangoStudio/Club1",id,title,edition,minutes,level:+qs("#clubLevel").value,
+        parts:starter.nodes.map(n=>n.type),
+        task:"Соедините кнопку и светодиод в Flow. Проверьте схему на трёх входах 0, 1, 0."
+      }));
     });
     action("template07", () => download("lesson.json", json(sync())));
     action("offline07", async () => {

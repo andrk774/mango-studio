@@ -1,10 +1,11 @@
-import {protocolTime} from "./sectors.mjs";
+import { protocolTime } from "./sectors.mjs";
 // Shared by the server and the network menu.
 export const formats = {
   race: "Гонка",
   tournament: "Турнир",
   squads: "Командная гонка",
   relay: "Эстафета",
+  rehearsal: "Тренировка смен",
 };
 export const phases = {
   race: "Гонка",
@@ -12,10 +13,11 @@ export const phases = {
   qualification: "Квалификация",
   final: "Финал",
   relay: "Эстафета",
+  rehearsal: "Тренировка смен",
 };
 export const teams = ["Янтарь", "Бирюза"];
 export const canStart = (format, n) =>
-  format === "relay" || format === "squads"
+  format === "relay" || format === "rehearsal" || format === "squads"
     ? n === 4 || n === 6
     : n >= (format === "tournament" ? 3 : 2);
 export const validName = (s) =>
@@ -60,7 +62,7 @@ export function splitDelta(p, q) {
   const diff = q.splits[i] - p.splits[i];
   return ` №${i + 1} ${diff > 0 ? "+" : ""}${diff.toFixed(2)} с`;
 }
-export function protocolCSV(players, events,event=null,ledger=[]) {
+export function protocolCSV(players, events, event = null, ledger = []) {
   const positions = ranks(players);
   const quote = (s) =>
     '"' +
@@ -75,11 +77,11 @@ export function protocolCSV(players, events,event=null,ledger=[]) {
         [
           positions[i],
           quote(p.name),
-          protocolTime(p,event,ledger).clean.toFixed(3),
+          protocolTime(p, event, ledger).clean.toFixed(3),
           quote(p.end),
           quote(p.splits.map((t) => t.toFixed(3)).join(" ")),
-          protocolTime(p,event,ledger).penalty.toFixed(3),
-          protocolTime(p,event,ledger).total.toFixed(3),
+          protocolTime(p, event, ledger).penalty.toFixed(3),
+          protocolTime(p, event, ledger).total.toFixed(3),
         ].join(","),
       )
       .join("\r\n") +
@@ -131,4 +133,116 @@ export function qualification(names, seats) {
   return names.map((_, i) =>
     Array.from({ length: seats }, (_, j) => names[(i + j) % names.length]),
   );
+}
+
+// Authoritative practice relay. A handover starts only after crossing the
+// designated gate. The model is held inside its gate until the receiver accepts.
+export function trainingRelay(ids, gates) {
+  if (
+    ids.length < 2 ||
+    ids.length > 6 ||
+    new Set(ids).size !== ids.length ||
+    gates < ids.length
+  )
+    throw Error("Relay");
+  return {
+    ids,
+    gates,
+    leg: 0,
+    at: 0,
+    gate: 0,
+    waiting: null,
+    ready: false,
+    intervals: [],
+    finished: false,
+  };
+}
+export function checkpoint(state, gate, t, finish = false) {
+  if (state.finished || t < state.at || gate < state.gate) return;
+  const pilot = state.ids[state.leg];
+  state.gate = gate;
+  if (finish || gate >= state.gates) {
+    state.intervals.push({
+      pilot: state.waiting || pilot,
+      from: state.at,
+      to: t,
+      gate,
+      waiting: !!state.waiting,
+    });
+    state.finished = true;
+    state.waiting = null;
+    state.ready = false;
+  } else if (
+    !state.waiting &&
+    legIndex(gate, state.gates, state.ids.length) > state.leg
+  ) {
+    state.intervals.push({
+      pilot,
+      from: state.at,
+      to: t,
+      gate,
+      waiting: false,
+    });
+    state.waiting = state.ids[state.leg + 1];
+    state.at = t;
+    state.ready = false;
+  }
+}
+export function relayInput(state, pilot, leg, sticks) {
+  if (state.finished || state.leg !== leg || !validSticks(sticks)) return false;
+  if (state.waiting === pilot)
+    state.ready = sticks.every((v) => Math.abs(v) <= 0.04);
+  return !state.waiting && state.ids[state.leg] === pilot;
+}
+export function acceptRelay(s, pilot, leg, t) {
+  if (
+    s.finished ||
+    !s.ready ||
+    s.leg !== leg ||
+    s.waiting !== pilot ||
+    t < s.at
+  )
+    return false;
+  s.intervals.push({ pilot, gate: s.gate, from: s.at, to: t, waiting: true });
+  s.leg++;
+  s.waiting = null;
+  s.at = t;
+  s.ready = false;
+  return true;
+}
+export function relayOrders(rows) {
+  if (rows.length < 2 || rows.length > 6) throw Error("2…6");
+  const out = [];
+  function visit(order, others) {
+    if (!others.length) {
+      const times = order.map((r, i) => rows[r][i]);
+      out.push({
+        order,
+        time: times.every((v) => Number.isFinite(v) && v > 0)
+          ? times.reduce((a, b) => a + b, 0)
+          : null,
+      });
+      return;
+    }
+    for (const i of others)
+      visit(
+        [...order, i],
+        others.filter((j) => j !== i),
+      );
+  }
+  visit(
+    [],
+    rows.map((_, i) => i),
+  );
+  return out.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity));
+}
+
+export function relayDurations(state) {
+  return state.ids.map((pilot) => {
+    const row = { pilot, control: 0, waiting: 0 };
+    for (const item of state.intervals)
+      if (item.pilot === pilot)
+        row[item.waiting ? "waiting" : "control"] += item.to - item.from;
+    return row;
+  });
 }

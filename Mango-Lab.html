@@ -7705,6 +7705,7 @@ const Graph = (() => {
     };
   }
   return {
+    isI2C: (type) => Object.hasOwn(bus,type),
     cloudBody,
     programId,
     boards,
@@ -8556,6 +8557,7 @@ function gallery() {
   );
 }
 function renderGraph(action) {
+  const wiringMaps = new Map();
   const raw = read(localKey("draft"), null, {});
   let saved = readFlowProject(raw);
   if (raw && !saved) {
@@ -8626,6 +8628,7 @@ function renderGraph(action) {
           instruction07("Открыть JSON", "Open JSON"),
         ) +
         cmd("export", "Download", "JSON") +
+        cmd("estimateBank", "Download", "Смета Bank") +
         cmd(
           "workspaceCopy",
           "Download",
@@ -8815,6 +8818,12 @@ function renderGraph(action) {
     } catch (e) {
       toast(e.message);
     }
+  });
+  bind("#estimateBank", () => {
+    const counts = new Map();
+    for(const node of p.nodes) counts.set(node.type,(counts.get(node.type) || 0)+1);
+    const items = [...counts].map(([name, qty]) => ({name,qty,unit:"шт"}));
+    download("flow-budget.json",JSON.stringify({format:"MangoStudio/BOM1",items},null,2));
   });
   bind("#export", () => download("MangoFlow.json", JSON.stringify(p, null, 2)));
   bind("#import", () => {
@@ -9796,7 +9805,9 @@ function renderGraph(action) {
       e.target.value = p.board;
       let copy;
       try {
-        copy = E.reassign(p, key);
+        const review = E.reviewBoard(p,key,wiringMaps.get(key));
+        copy = review.candidate;
+        if(review.warnings.length)toast("⚠ "+review.warnings.join(" · "));
       } catch (err) {
         return toast(err.message);
       }
@@ -9824,9 +9835,9 @@ function renderGraph(action) {
               (board[bus] || "—"),
           );
       try {
-        Graph.plan(copy);
+        changes.push(...E.reviewBoard(p,key,wiringMaps.get(key)).warnings);
       } catch (e) {
-        changes.push("⚠ " + e.message);
+        return toast(e.message);
       }
       if (
         confirm(
@@ -9838,9 +9849,26 @@ function renderGraph(action) {
         )
       )
         commit(() => {
+          wiringMaps.set(p.board,E.maps(p));
           p = copy;
         });
     };
+    side.insertAdjacentHTML("beforeend",`<details id="profilesCheck"><summary>GPIO · ${tr("Все профили","All profiles")}</summary>
+    <p>${tr("Карты выводов запоминаются при смене платы до закрытия редактора. SIM — только симуляция. GPIO — проверка назначений, без прошивки.","Pin maps last until closing this editor. SIM means simulation only. GPIO checks assignments only.")}</p>
+    ${Object.keys(Graph.boards).map(k=>`<label><input data-check-board type="checkbox" checked value="${k}">${k}</label>`).join("")}
+    <button type="button" id="resetMaps">↺ GPIO</button>
+    <div>V <input id="codeV" type="number" step="any" value="2"> Vref <input id="refV" type="number" step="any" value="5"> bits <input id="codeBits" type="number" value="10"></div>
+    <pre style="white-space:pre-wrap" id="pinReport"></pre></details>`);
+    const profiles=qs("#profilesCheck");
+    function inspectProfiles(){
+      if(!profiles.open)return;
+      const {lines,common}=E.boardSummary(p,all("[data-check-board]:checked",profiles).map(el=>el.value));
+      let adc;
+      try{adc=E.threshold(...["codeV","refV","codeBits"].map(k=>qs("#"+k).valueAsNumber))}catch(err){adc=err.message}
+      qs("#pinReport").textContent="ADC "+adc+" · ∩ "+(common.join(", ")||"—")+"\n"+lines.join("\n");
+    }
+    profiles.ontoggle=profiles.oninput=inspectProfiles;
+    bind("#resetMaps",()=>{wiringMaps.clear();toast("GPIO ↺")});
     bind("#remove", () =>
       commit(() => {
         p.nodes = p.nodes.filter((a) => a !== n);
@@ -10432,8 +10460,121 @@ const Engineering = ((G) => {
           : 2;
     for (const n of [...copy.nodes].sort((a, b) => rank(a.type) - rank(b.type)))
       if (!n.locked) n.pins = G.node(base, n.type, 0, 0).pins;
-    if (copy.nodes.some((n) => n.locked)) G.plan(copy);
+    G.plan(copy);
     return copy;
+  }
+  function threshold(volts, reference, bits) {
+    if (
+      ![volts, reference].every(Number.isFinite) ||
+      !(reference > 0 && volts >= 0 && volts <= reference) ||
+      !Number.isInteger(bits) ||
+      bits < 1 ||
+      bits > 24
+    )
+      throw Error("ADC · 0 ≤ V ≤ Vref");
+    return Math.round((volts / reference) * (2 ** bits - 1));
+  }
+  function maps(p) {
+    return Object.fromEntries(
+      p.nodes.map((n) => [n.id, { type: n.type, pins: n.pins.slice() }]),
+    );
+  }
+  function reviewBoard(p, key, saved) {
+    const b = G.boards[key],
+      warnings = [];
+    let candidate;
+    if (saved) {
+      candidate = structuredClone(p);
+      candidate.board = key;
+      for (const n of candidate.nodes) {
+        const entry = saved[n.id];
+        if (entry?.type !== n.type || entry.pins.length !== n.pins.length)
+          throw Error("#" + n.id + " · новая карта GPIO");
+        n.pins = entry.pins.slice();
+      }
+    } else candidate = reassign(p, key);
+    G.plan(candidate);
+    const ids = new Map(p.nodes.map((n) => [n.id, n]));
+    const bus = {};
+    for (const n of candidate.nodes) {
+      if (
+        n.type === "threshold" &&
+        n.value > b.max &&
+        p.edges.some(
+          ([from, to]) => to === n.id && ids.get(from)?.type === "analog",
+        )
+      )
+        warnings.push("#" + n.id + " · ADC " + n.value + " > " + b.max);
+      if (G.isI2C(n.type))
+        for (const pin of b.i2c ?? [])
+          (bus[pin] ??= []).push("#" + n.id + " " + n.type);
+    }
+    const free = peripherals.filter((type) => {
+      const example = { ...candidate, nodes: [...candidate.nodes] };
+      try {
+        G.node(example, type, 0, 0);
+        G.plan(example);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    return { candidate, warnings, bus, free, simulation: !b.fqbn };
+  }
+  const peripherals = Object.keys(G.def).filter(
+    (type) => G.channels(type) || G.isI2C(type),
+  );
+  function boardSummary(p, keys) {
+    const common = new Set(keys.length ? peripherals : []),
+      lines = [];
+    for (const key of keys) {
+      let ok = [];
+      try {
+        const { candidate, warnings, bus, free, simulation } = reviewBoard(
+          p,
+          key,
+        );
+        ok = free;
+        lines.push(
+          key +
+            " · " +
+            (simulation ? "SIM" : "GPIO") +
+            " · " +
+            candidate.nodes
+              .map(
+                (n) =>
+                  "#" +
+                  n.id +
+                  " " +
+                  n.type +
+                  (n.pins.length ? " → " + n.pins : ""),
+              )
+              .join(", ") +
+            " " +
+            warnings.join(" ") +
+            " " +
+            Object.entries(bus)
+              .map(([pin, list]) => "GPIO " + pin + " " + list.join(", "))
+              .join(" · "),
+        );
+      } catch (e) {
+        // A joint allocation failure does not mean every peripheral is incompatible.
+        const blocks = p.nodes.map((n) => {
+          const label = "#" + n.id + " " + n.type;
+          try {
+            reassign({ ...p, nodes: [n], edges: [] }, key);
+            return label + " ✓";
+          } catch (reason) {
+            return label + " × " + reason.message;
+          }
+        });
+        lines.push(
+          key + " ⚠ " + e.message + " · по отдельности · " + blocks.join(", "),
+        );
+      }
+      for (const k of common) if (!ok.includes(k)) common.delete(k);
+    }
+    return { common: [...common], lines };
   }
   function issues(p) {
     const items = [],
@@ -11061,6 +11202,10 @@ const Engineering = ((G) => {
     paste,
     copyParams,
     reassign,
+    threshold,
+    maps,
+    reviewBoard,
+    boardSummary,
     issues,
     bounds,
     signals,
@@ -12360,13 +12505,17 @@ if (typeof module !== "undefined") module.exports = FlowScenarios;
 const DataLab = (() => {
   const average = (a) => a.reduce((x, y) => x + y, 0) / a.length;
   const fmt = (x) => (Number.isFinite(x) ? String(+x.toPrecision(7)) : "—");
-  function stats(rows) {
+  function stats(rows, maxGap = Infinity) {
+    if (!(maxGap > 0)) throw Error("Δt > 0");
     if (!rows.length || rows.some((row) => !Number.isFinite(row[1])))
       throw Error("A · n > 0");
     const a = rows.map((r) => r[1]),
       n = a.length,
       mean = average(a);
-    const sd = Math.sqrt(a.reduce((s, x) => s + (x - mean) ** 2, 0) / (n - 1));
+    const sd =
+      n === 1
+        ? null
+        : Math.sqrt(a.reduce((s, x) => s + (x - mean) ** 2, 0) / (n - 1));
     const sorted = a.slice().sort((x, y) => x - y);
     const q = (p) => {
       const j = p * (n - 1),
@@ -12385,13 +12534,46 @@ const DataLab = (() => {
         ? Math.sqrt(average(a.map((x) => x * x)))
         : null;
     const charge = [0];
-    for (let i = 1; i < n; i++)
-      charge.push(charge[i - 1] + ((a[i - 1] + a[i]) * dt[i - 1]) / 7200000);
-    return { mean, sd, se: sd / Math.sqrt(n), rms, outliers, dt, charge };
+    let missingMs = 0,
+      duration = 0,
+      held = 0;
+    for (const [i, step] of dt.entries()) {
+      if (!(step > 0)) throw Error("Δt > 0");
+      if (step > maxGap) {
+        charge.push(charge[i]);
+        missingMs += step;
+      } else {
+        charge.push(charge[i] + ((a[i] + a[i + 1]) * step) / 7200000);
+        duration += step;
+        held += a[i] * step;
+      }
+    }
+    return {
+      mean,
+      sd,
+      se: sd === null ? null : sd / Math.sqrt(n),
+      rms,
+      outliers,
+      dt,
+      charge,
+      missingMs,
+      timeMean: duration ? held / duration : null,
+    };
   }
   function fit(rows) {
-    if (rows.length < 2 || rows.some((r) => !Number.isFinite(r[2])))
+    if (
+      rows.length < 2 ||
+      rows.some((r) => !Number.isFinite(r[1]) || !Number.isFinite(r[2]))
+    )
       throw Error("A, B · n ≥ 2");
+    // Check the observations before averaging. Identical decimal values may
+    // differ from their floating-point mean, creating a spurious perfect fit.
+    if (rows.every((r) => r[1] === rows[0][1]))
+      throw Error(
+        "A = const · наклон и R² не определены / slope and R² undefined",
+      );
+    if (rows.every((r) => r[2] === rows[0][2]))
+      return { slope: 0, bias: rows[0][2], r2: null };
     const x = average(rows.map((r) => r[1])),
       y = average(rows.map((r) => r[2]));
     let xx = 0,
@@ -12406,7 +12588,62 @@ const DataLab = (() => {
       bias = y - slope * x;
     return { slope, bias, r2: xy ** 2 / (xx * yy) };
   }
-  function scatter(rows) {
+  function pairs(rows) {
+    if (rows.some((r) => !Number.isFinite(r[1]) || !Number.isFinite(r[2])))
+      throw Error("A, B");
+    return rows.map(([t, a, b]) => [t, (a + b) / 2, b - a]);
+  }
+  function influence(rows) {
+    if (rows.length < 3) throw Error("n ≥ 3");
+    const base = fit(rows).slope;
+    return rows
+      .map(([t], i) => {
+        const subset = rows.toSpliced(i, 1);
+        const change = subset.every((r) => r[1] === subset[0][1])
+          ? null
+          : fit(subset).slope - base;
+        return { t, change };
+      })
+      .sort((a, b) => Math.abs(b.change) - Math.abs(a.change));
+  }
+  function means(rows, width) {
+    if (!Number.isInteger(width) || width < 1 || width > rows.length)
+      throw Error("1 ≤ n ≤ N");
+    const windows = [];
+    for (let i = 0; i + width <= rows.length; i += width)
+      windows.push([
+        rows[i][0],
+        average(rows.slice(i, i + width).map((r) => r[1])),
+      ]);
+    return windows;
+  }
+  function uncertainty(value, a, b, unitA, unitB) {
+    if (
+      ![value, a, b].every(Number.isFinite) ||
+      a < 0 ||
+      b < 0 ||
+      !unitA ||
+      unitA !== unitB
+    )
+      throw Error("σ ≥ 0 · A, B units");
+    const combined = Math.hypot(a, b);
+    const digits = combined
+      ? Math.max(-12, Math.min(12, -Math.floor(Math.log10(combined))))
+      : 12;
+    const format = (x) =>
+      digits < 0
+        ? String(Math.round(x / 10 ** -digits) * 10 ** -digits)
+        : x.toFixed(digits);
+    return combined ? format(value) + " ± " + format(combined) : value + " ± 0";
+  }
+  function scatter(rows, labelA = "A", labelB = "B", mark) {
+    const groups = new Map();
+    for (const [t, a, b] of rows) {
+      const key = [a, b].join(",");
+      if (!groups.has(key)) groups.set(key, { a, b, times: [] });
+      groups.get(key).times.push(t);
+    }
+
     const scale = (j, span) => {
       const values = rows.map((r) => r[j]),
         min = Math.min(...values),
@@ -12415,8 +12652,8 @@ const DataLab = (() => {
     };
     const x = scale(1, 350),
       y = scale(2, 140);
-    return `<svg viewBox="0 0 400 180"><rect width="400" height="180" rx="8" fill="#102937"/><path d="M25 8V160H390" stroke="white" fill="none"/><text x="8" y="22" fill="white">B</text><text x="380" y="176" fill="white">A</text>
-    ${rows.map(([t, a, b]) => `<circle cx="${30 + x(a)}" cy="${154 - y(b)}" r="3.5" fill="#6ceecb"><title>${t} ms · ${a}, ${b}</title></circle>`).join("")}</svg>`;
+    return `<svg viewBox="0 0 400 180"><rect width="400" height="180" rx="8" fill="#102937"/><path d="M25 8V160H390" stroke="white" fill="none"/><text x="8" y="22" fill="white">${labelB}</text><text x="320" y="176" fill="white">${labelA}</text>
+    ${[...groups.values()].map(({ times, a, b }) => `<g transform="translate(${30 + x(a)} ${154 - y(b)})"><circle r="${times.length > 1 ? 11 : 4}" fill="${times.includes(mark) ? "#ffad52" : "#6ceecb"}"><title>${times.join(", ")} ms · ${a}, ${b}</title></circle>${times.length > 1 ? `<text text-anchor="middle" y="4" font-size="10">${times.length}</text>` : ""}</g>`).join("")}</svg>`;
   }
   function normalize(source, keys, delimiter, decimal) {
     if (source.length > 180000 || decimal === delimiter)
@@ -12491,6 +12728,9 @@ const DataLab = (() => {
     <div class="wrap">${button("dlPreview", tr("Разобрать", "Preview"))}${button("dlApply", tr("Применить и запомнить", "Apply and remember"))}${button("dlReject", "Rejected.json")}</div>
     <div class="wrap">${field("First", "#", 1)}${field("Last", "…", 4096)}${field("Plan", "Δt ms", 100)}${field("UnitB", "B", "V")}
     ${button("dlAnalyze", "σ · RMS · Δt")}${button("dlRegression", "B = kA + b")}${button("dlResidual", tr("Остатки B − (KA + b)", "Residuals B − (KA + b)"))}${button("dlCharge", "mA → mAh")}</div>
+    <div class="wrap">${button("dlPairs", "B − A / (A + B)÷2")}${button("dlInfluence", tr("Влияние на k", "Slope influence"))}${field("Width", "n", 2)}${button("dlMeans", tr("Средние окон", "Window means"))}</div>
+    <div class="wrap">${field("SigmaA", "σ A", 3)}${field("SigmaB", "σ B", 4)}${button("dlCombine", tr("Сумма средних ± σ (независимые)", "Sum of means ± σ (independent)"))}</div>
+    <small>${tr("Удержание и заряд исключают интервалы длиннее двух шагов Δt. Для окон берутся полные группы.", "Hold and charge skip gaps over two Δt. Windows use complete groups.")}</small>
     <label><input id="dlExclude" type="checkbox"> ${tr("Исключить отмеченные по IQR только из расчёта", "Exclude IQR candidates from calculations only")}</label>
     <div class="wrap">${button("dlPin", tr("Запомнить A для сравнения", "Pin A for comparison"))}${button("dlOverlay", tr("Наложить по времени", "Overlay by time"))}</div>
     <small>${tr("Единицы A, коэффициент K и смещение задаются ниже. Сравнение по одинаковым меткам времени.", "Set the unit for A, K and bias below. Overlay uses matching timestamps.")}</small>
@@ -12573,14 +12813,64 @@ const DataLab = (() => {
         fmt(Math.max(...pairs.map((r) => Math.abs(r[1] - r[2]))))
       );
     });
-    for (const action of ["Analyze", "Regression", "Residual", "Charge"])
+    for (const action of [
+      "Analyze",
+      "Regression",
+      "Residual",
+      "Charge",
+      "Pairs",
+      "Influence",
+      "Means",
+      "Combine",
+    ])
       run(action, () => {
         const source = selected(),
           { outliers } = stats(source);
         const rows = $("Exclude").checked
           ? source.filter((r) => !outliers.includes(r))
           : source;
-        const { mean, sd, se, rms, charge, dt } = stats(rows);
+        const { mean, sd, se, rms, charge, dt, missingMs, timeMean } = stats(
+          rows,
+          2 * Number(val("Plan")),
+        );
+        if (action === "Pairs") {
+          const points = pairs(rows);
+          $("Plot").innerHTML = scatter(points, "(A+B)/2", "B−A");
+          return "μ Δ = " + fmt(average(points.map((r) => r[2])));
+        }
+        if (action === "Influence") {
+          const points = influence(rows);
+          $("Plot").innerHTML = scatter(rows, "A", "B", points[0].t);
+          return points
+            .map(({ t, change }) => t + " ms · Δk " + fmt(change))
+            .join("\n");
+        }
+        if (action === "Means") {
+          const windows = means(rows, Number(val("Width")));
+          $("Plot").innerHTML = Electronics.graph([windows.map((r) => r[1])]);
+          return (
+            "n = " +
+            windows.length +
+            " · σ " +
+            fmt(sd) +
+            " → " +
+            fmt(stats(windows).sd)
+          );
+        }
+        if (action === "Combine") {
+          pairs(rows);
+          return (
+            uncertainty(
+              mean + average(rows.map((r) => r[2])),
+              Number(val("SigmaA")),
+              Number(val("SigmaB")),
+              unitA(),
+              val("UnitB"),
+            ) +
+            " " +
+            unitA()
+          );
+        }
         if (action === "Regression") {
           const { slope, bias, r2 } = fit(rows);
           $("Plot").innerHTML = scatter(rows);
@@ -12630,7 +12920,15 @@ const DataLab = (() => {
         if (action === "Charge") {
           if (unitA() !== "mA") throw Error("A · mA");
           $("Plot").innerHTML = Electronics.graph([charge]);
-          return fmt(charge.at(-1)) + " mAh";
+          return (
+            fmt(charge.at(-1)) +
+            " mAh" +
+            (missingMs
+              ? tr(" · неполно · нет данных ", " · incomplete · missing ") +
+                missingMs +
+                " ms"
+              : "")
+          );
         }
         const plan = +val("Plan");
         if (!(plan > 0)) throw Error("Δt > 0");
@@ -12648,6 +12946,8 @@ const DataLab = (() => {
           rows.length +
           " · μ " +
           fmt(mean) +
+          " · μ(t) " +
+          fmt(timeMean) +
           " · σ " +
           fmt(sd) +
           " · SE " +
@@ -12664,7 +12964,18 @@ const DataLab = (() => {
       });
     $("Exclude").onchange = () => $("Analyze").click();
   }
-  return { normalize, stats, fit, overlay, ui };
+  return {
+    normalize,
+    stats,
+    fit,
+    overlay,
+    ui,
+    means,
+    pairs,
+    influence,
+    uncertainty,
+    scatter,
+  };
 })();
 if (typeof module !== "undefined") module.exports = DataLab;
 
@@ -13259,16 +13570,145 @@ const FlowMeter = (() => {
     }
     return { wh, gaps, missingMs };
   }
-  function capture(rows, threshold, before, after) {
-    const at = rows.findIndex(
-      (r, i) =>
-        i > 0 &&
-        r[1] !== null &&
-        rows[i - 1][1] !== null &&
-        rows[i - 1][1] < threshold &&
-        r[1] >= threshold,
+  function scope(
+    rows,
+    {
+      level = 1,
+      edge = "↑",
+      gap = Infinity,
+      depth = 200,
+      pre = 25,
+      width = 0,
+      hold = 0,
+      bit = 0,
+      band = 0,
+    } = {},
+  ) {
+    if (
+      !Number.isInteger(depth) ||
+      depth < 2 ||
+      depth > 4096 ||
+      pre < 0 ||
+      pre >= 100 ||
+      bit < 0 ||
+      !Number.isInteger(bit) ||
+      bit > 4096
+    )
+      throw Error("2…4096 · 0 ≤ % < 100");
+    const lead = Math.floor((depth * pre) / 100),
+      hits = [],
+      eyes = [];
+    let last = -Infinity,
+      pending = -1,
+      firstBad = null;
+    function accept(i) {
+      if (rows[i][0] - last < hold) return;
+      last = rows[i][0];
+      const from = Math.max(0, i - lead),
+        data = rows.slice(from, i + depth - lead);
+      hits.push({ at: i, from, data, complete: data.length === depth });
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const [t, a, b] = rows[i],
+        p = rows[i - 1];
+      if (
+        firstBad === null &&
+        Number.isFinite(a) &&
+        Number.isFinite(b) &&
+        Math.abs(a - b) > band
+      )
+        firstBad = i;
+      if (
+        !p ||
+        !Number.isFinite(a) ||
+        !Number.isFinite(p[1]) ||
+        t - p[0] > gap
+      ) {
+        pending = -1;
+        continue;
+      }
+      const up = p[1] < level && a >= level,
+        down = p[1] >= level && a < level;
+      if (!up && !down) continue;
+      if ((edge === "↑" && up) || (edge === "↓" && down)) {
+        if (width) pending = i;
+        else accept(i);
+      } else if (pending >= 0) {
+        if (t - rows[pending][0] < width) accept(pending);
+        pending = -1;
+      }
+    }
+    if (bit > 1)
+      for (let i = 0; i + bit <= rows.length; i += bit)
+        eyes.push(rows.slice(i, i + bit));
+    return { hits, eyes, firstBad };
+  }
+  function scopeGraph(data, band, mark, trigger) {
+    const curves = data.slice(-20);
+    if (!curves.length) return "";
+    const n = Math.max(...curves.map((a) => a.length));
+    const all = curves
+      .flatMap((a) =>
+        a.flatMap(([, x, b]) => [
+          x,
+          b == null ? null : b + band,
+          b == null ? null : b - band,
+        ]),
+      )
+      .filter(Number.isFinite);
+    let low = Infinity,
+      high = -Infinity;
+    for (const x of all) {
+      low = Math.min(low, x);
+      high = Math.max(high, x);
+    }
+    const point = (i) => 10 + (460 * i) / Math.max(1, n - 1);
+    function path(rows, col, bias, color, opacity) {
+      let d = "",
+        pen = false;
+      rows.forEach((r, i) => {
+        if (!Number.isFinite(r[col])) {
+          pen = false;
+          return;
+        }
+        d +=
+          (pen ? "L" : "M") +
+          point(i) +
+          " " +
+          (130 - (120 * (r[col] + bias - low)) / (high - low || 1));
+        pen = true;
+      });
+      return (
+        '<path fill="none" stroke="' +
+        color +
+        '" opacity="' +
+        opacity +
+        '" d="' +
+        d +
+        '"/>'
+      );
+    }
+    const line = (x, color) =>
+      x == null || x < 0 || x >= n
+        ? ""
+        : '<path stroke="' + color + '" d="M' + point(x) + ' 5v130"/>';
+    return (
+      '<svg viewBox="0 0 480 140" style="background:#112d39">' +
+      curves
+        .map((a, i) => path(a, 1, 0, "#61fbd1", (i + 1) / curves.length))
+        .join("") +
+      [band, -band]
+        .map((b) => path(curves.at(-1), 2, b, "#ffc35e", 1))
+        .join("") +
+      line(trigger, "#9dcfff") +
+      line(mark, "#ff5e54") +
+      "</svg>"
     );
-    if (at < 0) return [];
+  }
+  function capture(rows, threshold, before, after, gap = Infinity, edge = "↑") {
+    const at = scope(rows, { level: threshold, gap, edge, depth: 2 }).hits[0]
+      ?.at;
+    if (at == null) return [];
     const t = rows[at][0];
     return rows.filter((r) => r[0] >= t - before && r[0] <= t + after);
   }
@@ -13463,7 +13903,18 @@ void loop(){
 `
     );
   }
-  return { parse, accuracy, energy, capture, spectrum, lag, uart, sketch };
+  return {
+    parse,
+    accuracy,
+    energy,
+    capture,
+    scope,
+    scopeGraph,
+    spectrum,
+    lag,
+    uart,
+    sketch,
+  };
 })();
 if (typeof module !== "undefined") module.exports.meter = FlowMeter;
 
@@ -13485,6 +13936,12 @@ function measurementLab(project, serialText = "") {
   <div class="wrap">${field("Gap", "Δ max, ms", 1800000, 0)}${button("meterWh", "W → Wh")}</div>
   <div class="wrap">${field("Level", tr("Фронт", "Rising"), 1)}${field("Before", tr("До, мс", "Before, ms"), 10, 0)}${field("After", tr("После, мс", "After, ms"), 20, 0)}${button("meterTrigger", tr("Импульс CSV", "Pulse CSV"))}</div>
   ${button("meterSavePulse", tr("Записать импульс в опыты", "Save pulse in experiments"))}
+  <details><summary>${tr("Развёртка и маска по каналу B", "Scope and mask from B")}</summary>
+  <div class="wrap"><label>${tr("Направление", "Edge")} <select id="meterEdge"><option>↑</option><option>↓</option></select></label>
+  ${field("Depth", "N", 200, 2)}${field("Pre", "← %", 25, 0)}${field("Width", "< ms (0=off)", 0, 0)}${field("Hold", "Holdoff ms", 0, 0)}
+  ${field("Band", "B ±", 0.1, 0)}${field("Bit", "N/bit (0=off)", 0, 0)}
+  <label><input id="meterStack" type="checkbox" checked>${tr("Наложение до 20 захватов", "Stack up to 20 captures")}</label>
+  ${button("meterSweep", tr("Развёртка", "Sweep"))}</div><div id="meterTrace"></div></details>
   <pre role="status" id="meterStatus"></pre>
   <details ${serialText ? "open" : ""}><summary>INA219 · SCD4x · VL53L1X</summary>
   <p>ESP32 DevKit · I²C 3.3 V · SDA 21 · SCL 22 · UART 115200 · ${tr("Программы для испытаний. Измерения на стенде не проверены. Для VL53L1X нужна библиотека Pololu.", "Test sketches. No hardware validation. VL53L1X requires the Pololu library.")}</p>
@@ -13638,12 +14095,55 @@ function measurementLab(project, serialText = "") {
       " ms"
     );
   });
+  run("Sweep", () => {
+    const rows = m.parse(csv.value),
+      band = val("Band");
+    const { hits, eyes, firstBad } = m.scope(rows, {
+      level: val("Level"),
+      edge: $("Edge").value,
+      gap: val("Gap"),
+      depth: val("Depth"),
+      pre: val("Pre"),
+      hold: val("Hold"),
+      width: val("Width"),
+      bit: val("Bit"),
+      band,
+    });
+    const hit = hits.at(-1);
+    const stack = eyes.length ? eyes : hits.map((h) => h.data);
+    if (!stack.length) stack.push(rows);
+    const base = eyes.length
+      ? rows.length - (rows.length % val("Bit")) - val("Bit")
+      : (hit?.from ?? 0);
+    $("Trace").innerHTML =
+      m.scopeGraph(
+        $("Stack").checked ? stack : stack.slice(-1),
+        band,
+        firstBad == null ? null : firstBad - base,
+        eyes.length ? null : hit?.at - base,
+      ) + (firstBad !== null ? m.scopeGraph([rows], band, firstBad) : "");
+    return (
+      "×" +
+      hits.length +
+      " · " +
+      (hit
+        ? hit.data.length +
+          " / " +
+          val("Depth") +
+          (hit.complete ? " ✓" : tr(" неполный", " partial"))
+        : tr("Нет фронта", "No edge")) +
+      " · Δ>B " +
+      (firstBad == null ? "—" : rows[firstBad][0] + " ms")
+    );
+  });
   function pulse() {
     const rows = m.capture(
       m.parse(csv.value),
       val("Level"),
       val("Before"),
       val("After"),
+      val("Gap"),
+      $("Edge").value,
     );
     if (!rows.length) throw Error(tr("Нет фронта", "No rising edge"));
     return {
@@ -13663,7 +14163,8 @@ function measurementLab(project, serialText = "") {
     const { data, range } = pulse();
     const r = record(data);
     r.Method = [
-      "↑ " +
+      $("Edge").value +
+        " " +
         val("Level") +
         " · −" +
         val("Before") +
@@ -17343,6 +17844,632 @@ const LabExercises = (() => {
 })();
 if (typeof module !== "undefined") module.exports = LabExercises;
 
+// Virtual instruments only. Each model uses its own physical units in the input labels.
+function ControlBench({
+  register,
+  t,
+  output: o,
+  input: num,
+  count,
+  int,
+  seq,
+  sum,
+  format: f,
+  check,
+  pad,
+}) {
+  const add = register(t("Сигналы и регулирование", "Signals and control"));
+  const series = (s) => {
+    const a = s.trim().split(/\s+/).map(Number);
+    check(
+      a.length <= 256 &&
+        a.every((n) => Number.isFinite(n) && Math.abs(n) <= 1e6),
+      "≤256 · ±10⁶",
+    );
+    return a;
+  };
+  const mean = (a) => sum(a) / a.length;
+  const range = (s, v, lo, hi) => [s, v, lo, hi, "range"];
+  const diode = "D" + (1 + Math.floor(Math.random() * 4));
+  add(
+    "bridge",
+    "Мост · сглаживание и обрыв",
+    "Bridge · filter and open diode",
+    [
+      num("V pk", 5, 0),
+      num("Hz", 100),
+      num("Vf", 0.7, 0),
+      num("C µF", 0, 0),
+      num("R Ω", 1000),
+      ["R OFF", false],
+      ["Обрыв / open", ["—", "D1", "D2", "D3", "D4", "?"]],
+      range("Циклы / cycles", 5, 1, 25),
+      range("Фаза °", 90, 0, 359),
+      ["Ответ / guess", ["—", "D1", "D2", "D3", "D4"]],
+    ],
+    (peak, hz, drop, cap, res, open, broken, cycles, angle, guess) => {
+      const mystery = broken === "?";
+      if (mystery) broken = diode;
+      const checkDiodes = ["D1", "D2"]
+        .map((d) => d + " " + (d === broken ? "OL" : f(drop) + " V"))
+        .join(" · ");
+      const correct = mystery && guess !== "—" ? guess === broken : null;
+      const N = 360,
+        wave = [],
+        half = [],
+        smooth = [],
+        paths = [],
+        bands = [];
+      let v = 0,
+        begin = null,
+        previous = null;
+      const loss = open ? 1 : Math.exp(-1 / (N * hz * res * cap * 1e-6));
+      for (let i = 0; i < cycles * N; i++) {
+        const index = i % N,
+          x = peak * Math.sin((index * Math.PI) / 180),
+          pair = index < 180 ? ["D1", "D3"] : ["D2", "D4"];
+        const source = pair.includes(broken)
+          ? 0
+          : Math.max(0, Math.abs(x) - 2 * drop);
+        if (i >= N) previous = smooth[index];
+        v = cap ? Math.max(source, v * loss) : source;
+        const feed = source > 0 && source >= v;
+        paths[index] = feed
+          ? pair.join(" + ") + " → R"
+          : v > 0 && !open
+            ? "C → R"
+            : "—";
+        if (i >= (cycles - 1) * N) {
+          if (!feed && v > 0 && !open) begin ??= index;
+          else if (begin !== null) {
+            bands.push([begin / (N - 1), index / (N - 1)]);
+            begin = null;
+          }
+        }
+        wave[index] = source;
+        half[index] = Math.max(0, x - drop);
+        smooth[index] = v;
+      }
+      if (begin !== null) bands.push([begin / (N - 1), 1]);
+      const max = Math.max(...smooth),
+        stable =
+          !cap ||
+          (previous !== null &&
+            Math.abs(previous - v) <= Math.max(max * 0.001, 1e-9));
+      const label = t("Мост / однополупериодная / C", "Bridge / half wave / C");
+      const result = o(
+        label +
+          " · " +
+          (broken === "—" ? hz * 2 : hz) +
+          " / " +
+          hz +
+          " Hz\n" +
+          angle +
+          "° · " +
+          paths[angle] +
+          " · ΔVf " +
+          f(drop * 2) +
+          " V · Vpk " +
+          f(Math.max(...wave)) +
+          "\nC → R ▧ · " +
+          (stable
+            ? t("установилось", "steady")
+            : t("предварительно", "provisional")) +
+          " · ΔV " +
+          f(max - Math.min(...smooth)) +
+          "\n" +
+          t(
+            "Найдите ветвь без тока по пропавшей полуволне.",
+            "Identify the open branch by the missing half-cycle.",
+          ) +
+          (mystery
+            ? "\n" +
+              t(
+                "Дополнительная проверка отключённых диодов",
+                "Isolated diode test",
+              ) +
+              " · " +
+              checkDiodes +
+              " · " +
+              (correct === null ? "?" : correct ? "✓" : "×")
+            : ""),
+        [wave, half, smooth],
+        !stable,
+        ["μ " + f(mean(smooth)) + " V", "max " + f(max) + " V"],
+        [angle / 359],
+      );
+      return { ...result, highlights: bands, paths, stable, correct };
+    },
+  );
+  add(
+    "filterCap",
+    "Оценка ёмкости при малой пульсации",
+    "Small ripple estimate",
+    [num("I mA", 10), num("f ripple Hz", 100), num("ΔV", 0.1)],
+    (i, h, v) => o("C ≈ I/(f·ΔV) ≈ " + f((1000 * i) / h / v) + " µF"),
+  );
+  add(
+    "keypad",
+    "Клавиатура 4×3 · опрос строк",
+    "4×3 keypad scan",
+    [
+      ["Координаты RC / keys", "11 12 21"],
+      ["Диоды / diodes", false],
+      range("Строка / row", 1, 1, 4),
+      num("ms", 2),
+      ["RC → действие / action", "11=Пуск"],
+      ["Проба · нажато=подсвечено / key=light", "11=11 21=21 31=31 41=41"],
+      ["Обход / tested", "11 12 21 22 31 32 41 42"],
+    ],
+    (keys, diodes, row, dt, labels, wires, tested) => {
+      const parse = (s) => {
+        const a = s.trim().split(/\s+/).filter(Boolean);
+        check(
+          a.every((x) => /^[1-4][1-3]$/.test(x)),
+          "RC 11…43",
+        );
+        return new Set(a);
+      };
+      const down = parse(keys),
+        seen = parse(tested),
+        lines = wires.includes("=") ? Array(4).fill(null) : series(wires);
+      if (wires.includes("=")) {
+        for (const probe of wires.trim().split(/\s+/)) {
+          const m = /^([1-4])([1-3])=([1-4])([1-3])$/.exec(probe);
+          check(m && m[2] === m[4], "11=21 21=11 31=31 41=41");
+          const physical = Number(m[1]) - 1,
+            found = Number(m[3]);
+          check(
+            lines[physical] === null || lines[physical] === found,
+            "R" + m[1] + " · ?",
+          );
+          lines[physical] = found;
+        }
+        if (lines.filter((v) => v === null).length === 1) {
+          lines[lines.indexOf(null)] = [1, 2, 3, 4].find(
+            (v) => !lines.includes(v),
+          );
+        }
+      }
+      check(
+        lines.slice().sort().join("") === "1234",
+        "1…4 · проверьте каждый ряд / test each row",
+      );
+      const names = new Map(labels.split(/\s+/).map((x) => x.split("=")));
+      const rows = ["1", "2", "3", "4"],
+        cols = ["1", "2", "3"],
+        ghost = new Set();
+      if (!diodes) {
+        // A connected component spanning two or more rows and columns is ambiguous.
+        for (const root of rows) {
+          const a = new Set([root]),
+            b = new Set();
+          for (const r of a) {
+            for (const c of cols) if (down.has(r + c)) b.add(c);
+            for (const c of b)
+              for (const next of rows) if (down.has(next + c)) a.add(next);
+          }
+          if (a.size > 1 && b.size > 1)
+            for (const r of a) for (const c of b) ghost.add(r + c);
+        }
+      }
+      const grid = rows.map((r) =>
+        cols
+          .map((c) => {
+            const k = r + c;
+            return (
+              (lines[Number(r) - 1] !== row
+                ? "·"
+                : ghost.has(k)
+                  ? "?"
+                  : down.has(k)
+                    ? "●"
+                    : "○") +
+              k +
+              " " +
+              (names.get(k) || "")
+            );
+          })
+          .join("\t"),
+      );
+      const faults = cols
+        .filter((c) => rows.every((r) => !seen.has(r + c)))
+        .map((c) => "C" + c);
+      faults.push(
+        ...rows
+          .filter((r) => cols.every((c) => !seen.has(r + c)))
+          .map((r) => "R" + r),
+      );
+      return {
+        ...o(
+          grid.join("\n") +
+            "\nT " +
+            f(4 * dt) +
+            " ms · ? " +
+            [...ghost].join(" ") +
+            "\nR ↔ " +
+            rows.filter((r, i) => +r !== lines[i]).join(" ") +
+            "\n" +
+            rows.map((r, i) => "R" + r + "→R" + lines[i]).join(" · ") +
+            " · OFF " +
+            faults.join(" "),
+          cols.map((c) =>
+            rows.map((scanned) => {
+              const r = String(1 + lines.indexOf(+scanned));
+              return +(down.has(r + c) || ghost.has(r + c));
+            }),
+          ),
+          !!ghost.size,
+          rows,
+          [(row - 1) / 3],
+        ),
+        ghost: [...ghost],
+        lines,
+        faults,
+      };
+    },
+  );
+  add(
+    "keylog",
+    "Клавиши · такт, слой, дребезг",
+    "Key events · tick, layer, debounce",
+    [
+      [
+        "RC:слой через пробел, – пусто / RC:layer, - empty",
+        "11:A 11:A 11:B,12:B 11:B,12:B 12:B 12:B - -",
+      ],
+      count("Такт × / ticks", 2, 20),
+    ],
+    (data, n) => {
+      const stable = new Map(),
+        runs = new Map(),
+        events = [];
+      for (const [i, token] of data.trim().split(/\s+/).entries()) {
+        const keys = new Map();
+        if (token !== "-")
+          for (const item of token.split(",")) {
+            check(/^[1-4][1-3]:[\wа-яё]+$/iu.test(item), "11:A,12:A -");
+            keys.set(...item.split(":"));
+          }
+        for (const key of new Set([
+          ...keys.keys(),
+          ...runs.keys(),
+          ...stable.keys(),
+        ])) {
+          const down = keys.has(key);
+          if (stable.has(key) === down) {
+            runs.delete(key);
+            continue;
+          }
+          const run = (runs.get(key) || 0) + 1;
+          runs.set(key, run);
+          if (run >= n) {
+            events.push(
+              i +
+                " " +
+                (down ? "↓" : "↑") +
+                key +
+                ":" +
+                (down ? keys : stable).get(key),
+            );
+            if (down) stable.set(key, keys.get(key));
+            else stable.delete(key);
+            runs.delete(key);
+          }
+        }
+      }
+      return { ...o(events.join("\n")), held: [...stable.keys()] };
+    },
+  );
+  const bits = (s, n) => pad(s, n);
+  add(
+    "canBus",
+    "CAN 2.0A · спор узлов",
+    "CAN 2.0A · arbitration",
+    [
+      ["ID A", "0x120"],
+      ["ID B", "0x128"],
+      ["A hex", "00 7F"],
+      ["B hex", "01 FF"],
+      ["Приёмник / observer", true],
+      ["Фильтр / base", "0x120"],
+      ["Mask", "0x7F0"],
+      ["Поля / fields", true],
+      range("Байт / byte", 1, 1, 8),
+      range("Бит / bit", 6, 1, 128),
+      count("Повторы A / repeats", 3, 100),
+      num("kbit/s", 500),
+      num("ms", 10),
+      ["Только A / B off", false],
+    ],
+    (
+      a,
+      b,
+      x,
+      y,
+      observer,
+      base,
+      mask,
+      fields,
+      selected,
+      bit,
+      n,
+      rate,
+      ms,
+      solo,
+    ) => {
+      function id(s) {
+        const v = Number(s);
+        check(
+          s.trim() && Number.isInteger(v) && v >= 0 && v <= 2047,
+          "ID 0…0x7ff",
+        );
+        return v;
+      }
+      const bytes = (s) => {
+        const a = s.trim() ? s.trim().split(/\s+/) : [];
+        check(
+          a.length <= 8 && a.every((k) => /^[0-9a-f]{2}$/i.test(k)),
+          "CAN · 0…8 × FF",
+        );
+        return a.map((k) => parseInt(k, 16));
+      };
+      function encode(k, s) {
+        const data = bytes(s),
+          header = "0" + bits(id(k), 11) + "000" + bits(data.length, 4);
+        const raw = header + data.map((v) => bits(v, 8)).join("");
+        let crc = 0;
+        for (const ch of raw) {
+          const flip = ((crc >> 14) ^ Number(ch)) & 1;
+          crc = (crc << 1) & 32767;
+          if (flip) crc ^= 0x4599;
+        }
+        const stream = [];
+        let repeat = 0,
+          last = "";
+        for (const [i, ch] of [...(raw + bits(crc, 15))].entries()) {
+          const byte =
+            i >= header.length && i < raw.length
+              ? Math.floor((i - header.length) / 8) + 1
+              : 0;
+          stream.push({ ch, byte });
+          repeat = last === ch ? repeat + 1 : 1;
+          last = ch;
+          if (repeat === 5) {
+            last = String(1 - Number(ch));
+            repeat = 1;
+            stream.push({ ch: last, stuff: true, byte });
+          }
+        }
+        return { id: id(k), data, stream, raw };
+      }
+      const A = encode(a, x),
+        B = solo ? A : encode(b, y),
+        winner = A.id <= B.id ? A : B;
+      const conflict = A.id === B.id && A.raw !== B.raw;
+      const first = A.stream.findIndex((v, i) => v.ch !== B.stream[i]?.ch);
+      const ack = !conflict && (observer || A.id !== B.id);
+      const format = (s) =>
+        s.stream
+          .map(
+            ({ ch, stuff, byte }, i) =>
+              (stuff
+                ? "(" + ch + ")"
+                : byte === selected
+                  ? "[" + ch + "]"
+                  : ch) + (i === bit - 1 ? "◀" : ""),
+          )
+          .join("");
+      const sequence = (s) =>
+        fields
+          ? "ID " +
+            s.id +
+            " · DLC " +
+            s.data.length +
+            " · " +
+            s.data
+              .map((v, i) =>
+                i + 1 === selected ? "[" + bits(v, 8) + "]" : bits(v, 8),
+              )
+              .join(" ")
+          : format(s);
+      const len = winner.stream.length + 10,
+        attempts = A.id < B.id ? n : 0,
+        wait = (attempts * (len + 3)) / rate;
+      const usage = busLoad(
+        Math.min(
+          ms * rate,
+          seq(n, (i) =>
+            Math.max(0, Math.min(len, ms * rate - i * (len + 3))),
+          ).reduce((a, b) => a + b, 0),
+        ),
+        rate,
+        ms,
+      );
+      const bus = winner.stream.map((v, i) =>
+        i <= first
+          ? String(Number(A.stream[i].ch) & Number(B.stream[i].ch))
+          : v.ch,
+      );
+      const pass = (winner.id & id(mask)) === (id(base) & id(mask));
+      const note = conflict
+        ? "TX ERROR"
+        : "ID 0x" +
+          winner.id.toString(16) +
+          " · " +
+          (ack ? "ACK" : "NACK") +
+          " · " +
+          (pass ? "✓ filter" : "✕ filter");
+      const trace = (s) =>
+        s.stream.slice(0, first >= 0 ? first + 1 : undefined).map((v) => +v.ch);
+      const tracks = [
+        trace(A),
+        solo ? trace(B).map(() => 1) : trace(B),
+        bus.slice(0, first >= 0 ? first + 1 : undefined).map(Number),
+      ];
+      return {
+        ...o(
+          note +
+            " · Δ bit " +
+            (first >= 0 ? first + 1 : "—") +
+            "\nA " +
+            sequence(A) +
+            "\nB " +
+            (solo ? "OFF" : sequence(B)) +
+            "\nBUS · () stuff " +
+            (conflict ? bus.slice(0, first + 1) : bus).join("") +
+            "\n" +
+            bit +
+            " · " +
+            winner.stream
+              .slice(Math.max(0, bit - 6), bit)
+              .map((v) => (v.stuff ? "(" + v.ch + ")" : v.ch))
+              .join("") +
+            (conflict || !ack || solo
+              ? ""
+              : "\nB · ×" +
+                attempts +
+                " · " +
+                f(wait) +
+                " ms · " +
+                f(usage) +
+                "%"),
+          tracks,
+          conflict || !ack,
+        ),
+        maxBit: conflict ? first + 1 : winner.stream.length,
+        ack,
+        conflict,
+        pass,
+        bus,
+        winner: winner.id,
+        attempts,
+        wait,
+      };
+    },
+  );
+  function busLoad(bits, rate, ms) {
+    return (100 * bits) / (rate * ms);
+  }
+  add(
+    "canLoad",
+    "CAN · занятость по трассе",
+    "CAN · trace occupancy",
+    [int("bits", 500, 0, 1e9), num("kbit/s", 500), num("ms", 10)],
+    (bits, rate, ms) => {
+      check(bits <= rate * ms, "bits ≤ rate·ms");
+      return o(f(busLoad(bits, rate, ms)) + "%");
+    },
+  );
+  add(
+    "basin",
+    "Баланс воды",
+    "Water balance",
+    [
+      num("V L", 0, 0),
+      num("Max L", 10),
+      num("In L/s", 3, 0),
+      num("Out L/s", 1, 0),
+      num("s", 5),
+    ],
+    (v, cap, flow, out, dt) => {
+      check(v <= cap, "V ≤ max");
+      const target = v + dt * (flow - out),
+        level = Math.max(0, Math.min(cap, target)),
+        overflow = Math.max(0, target - cap);
+      return {
+        ...o(
+          f(level) +
+            " L · " +
+            t("перелив", "overflow") +
+            " " +
+            f(overflow) +
+            " L",
+          [[v, level]],
+          !!overflow,
+        ),
+        level,
+        overflow,
+      };
+    },
+  );
+  add(
+    "regulate",
+    "Уровень · П, ПИ и ПИД",
+    "Water level · P, PI, PID",
+    [
+      num("Цель cm", 10, 0, 100),
+      num("Kp %/cm", 2, 0, 100),
+      num("Ki", 0.2, 0, 100),
+      num("Kd", 0.4, 0, 100),
+      num("Слив %", 10, 0, 100),
+      int("Задержка / lag", 0, 0, 50),
+      num("Шум / noise", 0, 0, 5),
+      ["Ручной старт / manual", false],
+      num("Кран %", 40, 0, 100),
+      num("± cm", 0.1, 0, 100),
+      ["График / graph", ["P PI PID", "p i d", "d raw filtered", "valve"]],
+    ],
+    (target, kp, ki, kd, drain, delay, noise, manual, initial, band, mode) => {
+      function simulate(ki, kd) {
+        let level = 0,
+          acc = 0,
+          prev = 0,
+          filtered = 0;
+        const log = [];
+        for (let i = 0; i < 600; i++) {
+          const sensor =
+            (i < delay ? 0 : delay ? log[i - delay].level : level) +
+            noise * Math.sin(i * 2);
+          const diff = i ? prev - sensor : 0;
+          filtered = 0.6 * filtered + 0.4 * diff;
+          prev = sensor;
+          const e = target - sensor,
+            p = kp * e,
+            d = kd * filtered;
+          if (manual && i === 0) acc = initial - p - d;
+          const raw = p + acc + d,
+            valve = Math.min(100, Math.max(0, raw));
+          log.push({ level, sensor, p, i: acc, d, raw, valve, diff, filtered });
+          if (!((raw >= 100 && e > 0) || (raw <= 0 && e < 0))) acc += ki * e;
+          level = Math.min(100, Math.max(0, level + (valve - drain) / 20));
+        }
+        return log;
+      }
+      const runs = [simulate(0, 0), simulate(ki, 0), simulate(ki, kd)],
+        log = runs[2];
+      const settle =
+        log.findLastIndex((r) => Math.abs(r.level - target) > band) + 1;
+      const plots = {
+        "p i d": ["p", "i", "d"],
+        "d raw filtered": ["diff", "filtered"],
+        valve: ["valve", "raw"],
+      };
+      return {
+        ...o(
+          "P / PI / PID · Δ " +
+            runs.map((a) => f(target - a.at(-1).level)).join(" / ") +
+            " cm\n" +
+            "valve₀ " +
+            f(log[0].valve) +
+            "% · max +" +
+            f(Math.max(0, ...log.map((r) => r.level - target))) +
+            " cm · " +
+            t("установление", "settled") +
+            " " +
+            (settle === log.length ? "—" : settle + " s"),
+          plots[mode]?.map((k) => log.map((r) => r[k])) ??
+            runs.map((a) => a.map((r) => r.level)),
+        ),
+        log,
+        runs,
+        settle,
+      };
+    },
+  );
+}
+if (typeof module !== "undefined") module.exports = ControlBench;
+
 // Teaching instruments share the existing electronics form and chart. Inputs
 // are ideal parameters, never specifications for a physical board.
 const StudioBench = (() => {
@@ -18157,6 +19284,9 @@ const StudioBench = (() => {
     (typeof TimeBench === "undefined" ? require("./benchTime") : TimeBench)(
       env,
     );
+    (typeof ControlBench === "undefined"
+      ? require("./controlBench")
+      : ControlBench)(env);
     return cases;
   }
   return { experiments };
@@ -18787,7 +19917,7 @@ const Electronics = (() => {
       `<details class="eng" id="electronicsLab"><summary>${tr("Опыты · сигналы, питание, шины", "Experiments · signals, power, buses")}</summary>
     <p>${tr("Идеальные модели. Все паспортные значения замените своими. Для отключения R2 или R3 задайте ноль.", "Ideal models. Replace all example ratings with datasheet values. Set R2 or R3 to zero to disconnect.")}</p>
     <select id="eeTopic" aria-label="Lab">${Array.from(groups, ([name, keys]) => `<optgroup label="${esc(name)}">${keys.map((k) => `<option value="${k}">${esc(tr(cases[k][0], cases[k][1]))}</option>`).join("")}</optgroup>`).join("")}</select>
-    <div class="wrap" id="eeFields"></div>
+    <div class="wrap" id="eeFields"></div><button id="canPlay" hidden></button>
     <label hidden id="eeWave">WAV · PCM 16-bit ≤ 8 MB <input type="file" accept=".wav" id="eeFile"></label><div id="eeCap" hidden>
       <label>${tr("Единица ёмкости", "Capacitance unit")} <select id="eeUnit">
         <option value="1">${tr("мкФ", "µF")}</option><option value="1000">${tr("мФ", "mF")}</option><option value="0.001">${tr("нФ", "nF")}</option>
@@ -18847,6 +19977,27 @@ const Electronics = (() => {
         file.value = "";
       }
     };
+    const play=qs("#canPlay");
+    let clock=null;
+    function stopBits(){
+      clearInterval(clock);
+      clock=null;
+      play.textContent="▶ CAN";
+    }
+    play.onclick=()=>{
+      if(clock!==null)return stopBits();
+      const inputs=all("input,select",fields);
+      const bit=inputs[9];
+      inputs[7].checked=false;
+      bit.value="1";
+      draw();
+      play.textContent="⏸ CAN";
+      clock=setInterval(()=>{
+        if(!fields.isConnected||bit.valueAsNumber>=Number(bit.max))return stopBits();
+        bit.stepUp();
+        draw();
+      },250);
+    };
     function draw() {
       const key = picker.value,
         defs = cases[key].slice(2);
@@ -18873,10 +20024,15 @@ const Electronics = (() => {
           dial,
           ticks,
           table,
-          radius,
+          radius,maxBit,
         } = extra[key]
           ? extra[key].run(...args, ...(key === "waveMeter" ? [recording] : []))
           : model(key, args, secret);
+        if(maxBit){
+          const slider=all("input,select",fields)[9];
+          slider.max=maxBit;
+          if(args[9]>maxBit)return draw();
+        }
         out.textContent = text;
         plot.dataset.key = key;
         plot.innerHTML = series.length
@@ -18929,6 +20085,8 @@ const Electronics = (() => {
       }
     }
     function load() {
+      stopBits();
+      play.hidden=picker.value!=="canBus";
       generation++;
       file.value = "";
       recording = null;
@@ -18949,7 +20107,7 @@ const Electronics = (() => {
     }
     NetworkTrace.mount(place);
     picker.onchange = load;
-    fields.oninput = draw;
+    fields.oninput = ()=>{stopBits();draw()};
     load();
   }
   return { ui, model, graph, led, uart, logic };
@@ -20804,6 +21962,385 @@ function controllerTest() {
   });
 }
 
+// Discrete 9×9 route planner. The time dimension folds after the final reservation.
+const GridGames = (() => {
+  const moves = [-9, 1, 9, -1, 0];
+  function collision(a, b, c, d) {
+    return b === d || (a === d && b === c);
+  }
+  function choices(p, v, t, key) {
+    const {
+      walls,
+      door = -1,
+      period = 1,
+      open = "1",
+      size = 1,
+      reserved = [],
+    } = p;
+    return moves
+      .map((d) => v + d)
+      .filter((j) => {
+        if (
+          j < 0 ||
+          j >= 81 ||
+          Math.abs((j % 9) - (v % 9)) > 1 ||
+          (j % 9) + size > 9 ||
+          Math.floor(j / 9) + size > 9
+        )
+          return false;
+        for (let a = 0; a < size; a++)
+          for (let b = 0; b < size; b++) {
+            const c = j + 9 * a + b;
+            if (
+              walls.has(c) ||
+              (c === door && (!key || open[(t + 1) % period] !== "1"))
+            )
+              return false;
+            if (
+              reserved.length &&
+              collision(
+                v,
+                c,
+                reserved[t] ?? reserved.at(-1),
+                reserved[t + 1] ?? reserved.at(-1),
+              )
+            )
+              return false;
+          }
+        return true;
+      });
+  }
+  function route(p) {
+    const { start, goal, period = 1, open = "1", key = -1, reserved = [] } = p;
+    if (
+      period !== open.length ||
+      !/^[01]{1,32}$/.test(open) ||
+      reserved.length > 512
+    )
+      throw Error("Door · 1…32 × 0/1");
+    const root = { v: start, t: 0, held: key === -1 || start === key };
+    const size = p.size ?? 1;
+    if (
+      ![1, 2, 3].includes(size) ||
+      ![start, goal].every(
+        (v) =>
+          Number.isInteger(v) &&
+          v >= 0 &&
+          (v % 9) + size <= 9 &&
+          Math.floor(v / 9) + size <= 9,
+      )
+    )
+      return [];
+    for (let a = 0; a < size; a++)
+      for (let b = 0; b < size; b++) {
+        const c = start + 9 * a + b;
+        if (
+          p.walls.has(c) ||
+          reserved[0] === c ||
+          (c === p.door && (!root.held || open[0] !== "1"))
+        )
+          return [];
+      }
+    const queue = [root],
+      seen = new Set();
+    for (let i = 0; i < queue.length; i++) {
+      const node = queue[i],
+        { t, v, held } = node;
+      if (
+        v === goal &&
+        !reserved.slice(t).includes(v) &&
+        reserved.at(-1) !== v
+      ) {
+        const path = [];
+        for (let cur = node; cur; cur = cur.prev) path.push(cur.v);
+        return path.reverse();
+      }
+      const stamp = [
+        v,
+        held,
+        t < reserved.length ? t : reserved.length + (t % period),
+      ].join(",");
+      if (seen.has(stamp)) continue;
+      seen.add(stamp);
+      for (const next of choices(p, v, t, held))
+        queue.push({
+          v: next,
+          t: t + 1,
+          held: held || next === key,
+          prev: node,
+        });
+    }
+    return [];
+  }
+  function planner(walls, home, goal) {
+    qs("#stats3d").insertAdjacentHTML(
+      "afterend",
+      `<details id="gridRoute"><summary>Дверь, ключ и два маршрута</summary>
+    <p>Клетки 0…80 слева направо. Один такт на шаг или ожидание. 1 открывает дверь, 0 закрывает. −1 отключает ключ. Для пары тележек размером 1×1 маршрут первой имеет приоритет.</p>
+    <p>Укажите верхний левый угол тележки. Весь квадрат должен поместиться на поле.</p>
+    <div class="wrap"><label>Старт<input type="number" min="0" max="80" id="cartStart" value="${home}"></label>
+    <label>Цель<input type="number" min="0" max="80" id="cartGoal" value="${goal}"></label><label>Дверь<input type="number" id="doorCell" value="40"></label><label>Период с такта 0<input id="doorTimes" maxlength="32" value="0011"></label>
+    <label>Ключ<input type="number" id="routeKey" value="-1"></label><label>Сторона тележки<input type="number" min="1" max="3" id="routeSize" value="1"></label>
+    <label>Задача · добавьте две стены за N тактов<input type="number" id="routeTarget" min="1" value="15"></label></div>
+    <button id="findRoute">Рассчитать A и встречную B</button><button id="runRoute" disabled>Следующий такт</button>
+    <pre id="routeReport"></pre></details>`,
+    );
+    const panel = qs("#gridRoute"),
+      output = qs("#routeReport"),
+      next = qs("#runRoute"),
+      old = new Set(walls);
+    const reset = () => {
+      next.disabled = true;
+      output.textContent = "Поле изменилось. Пересчитайте путь.";
+    };
+    panel.oninput = reset;
+    bind("#findRoute", () => {
+      reset();
+      const open = qs("#doorTimes").value,
+        door = +qs("#doorCell").value,
+        key = +qs("#routeKey").value,
+        size = +qs("#routeSize").value;
+      try {
+        if (![1, 2, 3].includes(size)) throw Error("1…3");
+        const config = {
+          walls,
+          start: qs("#cartStart").valueAsNumber,
+          goal: qs("#cartGoal").valueAsNumber,
+          open,
+          period: open.length,
+          door,
+          key,
+          size,
+        };
+        const a = route(config),
+          b =
+            size === 1 && a.length
+              ? route({
+                  ...config,
+                  start: config.goal,
+                  goal: config.start,
+                  reserved: a,
+                })
+              : [];
+        const alternative = route({
+          ...config,
+          walls: new Set([...walls, door]),
+        });
+        const describe = (path) =>
+          path.length
+            ? path.filter((n, i) => i && n !== path[i - 1]).length +
+              " шагов · " +
+              (path.length - 1) +
+              " тактов · " +
+              path.join(" ")
+            : "×";
+        const solved =
+          a.length &&
+          a.length - 1 === +qs("#routeTarget").value &&
+          walls.size === old.size + 2 &&
+          [...old].every((k) => walls.has(k));
+        const report =
+          "A " +
+          describe(a) +
+          "\nБез двери " +
+          describe(alternative) +
+          "\nB " +
+          describe(b) +
+          (solved ? "\n✓" : "");
+        let t = 0;
+        const show = () => {
+          const v = a[Math.min(t, a.length - 1)],
+            held = key === -1 || a.slice(0, t + 1).includes(key);
+          const arrows = a.length
+            ? choices(config, v, t, held)
+                .map((w) => "↑→↓←·"[moves.indexOf(w - v)])
+                .join("")
+            : "";
+          output.textContent =
+            report +
+            "\n" +
+            t +
+            " · A " +
+            (v ?? "—") +
+            " " +
+            arrows +
+            " B " +
+            (b[t] ?? b.at(-1) ?? "—");
+          next.disabled = ++t >= Math.max(a.length, b.length);
+        };
+        next.onclick = show;
+        show();
+      } catch (e) {
+        output.textContent = e.message;
+      }
+    });
+    return reset;
+  }
+
+  // Directions run clockwise from north. Colour filters use three independent bits.
+  function beam(grid, start = [0, 1, 7]) {
+    const rows = grid.length,
+      n = grid[0].length,
+      targets = new Set(),
+      path = [],
+      cycles = [],
+      visited = new Set();
+    const queue = [{ state: start, trail: new Set() }];
+    while (queue.length) {
+      const {
+        state: [at, d, mask],
+        trail,
+      } = queue.pop();
+      const token = [at, d, mask].join("/");
+      if (trail.has(token)) {
+        cycles.push(token);
+        continue;
+      }
+      if (visited.has(token)) continue;
+      visited.add(token);
+      const row = Math.floor(at / n),
+        col = at % n,
+        tile = grid[row][col];
+      path.push({ at, d, mask });
+      if (tile === "#") continue;
+      if (tile === "*" || "rgb".includes(tile)) {
+        if (tile === "*" || mask === 1 << "rgb".indexOf(tile)) targets.add(at);
+        continue;
+      }
+      const out = "RGB".includes(tile)
+        ? mask & (1 << "RGB".indexOf(tile))
+        : mask;
+      if (!out) continue;
+      let directions = [d];
+      if (tile === "/" || tile === "S") directions = [d ^ 1];
+      if (tile === "\\" || tile === "Z") directions = [d ^ 3];
+      if (tile === "+") directions = [(d + 1) % 4, (d + 3) % 4];
+      const history = new Set(trail);
+      history.add(token);
+      for (const dir of directions) {
+        const x = col + [0, 1, 0, -1][dir],
+          y = row + [-1, 0, 1, 0][dir];
+        if (x >= 0 && x < n && y >= 0 && y < rows)
+          queue.push({ state: [y * n + x, dir, out], trail: history });
+      }
+    }
+    return { targets: [...targets], cycles, path };
+  }
+  function mirrors() {
+    qs("#mazeScore").insertAdjacentHTML(
+      "afterend",
+      `<details><summary>Оптика · зеркала</summary>
+    <p>Луч входит слева в первую клетку. Поверните зеркала до попадания во все цели ✳. S и Z — закреплённые / и \\, + разделяет луч, RGB — фильтры, rgb — цели одного цвета. Измените карту и нажмите «Заново».</p>
+    <textarea id="lightLevel" rows="5" maxlength="132">..../..
+.......
+.......
+....+..
+.......</textarea>
+    <label>Лимит поворотов<input id="lightBudget" type="number" value="3" min="0" max="99"></label>
+    <div class="wrap"><button id="lightReset">Заново</button><button id="lightStep">Шаг</button><button id="lightAll">Показать путь сразу</button></div>
+    <div id="lightGrid" style="display:grid;max-width:380px"></div><output id="lightScore"></output></details>`,
+    );
+    const board = qs("#lightGrid"),
+      out = qs("#lightScore"),
+      level = qs("#lightLevel");
+    level.value = "..../..\n.......\n.......\n.*..+.*\n.......";
+    let grid, limit, step;
+    function paint() {
+      if (!grid) return;
+      const { path, targets, cycles } = beam(grid);
+      const visible = path.slice(0, step),
+        last = visible.at(-1);
+      const cells = grid.flat(),
+        total = cells.filter((x) => "*rgb".includes(x)).length;
+      board.style.gridTemplateColumns = "repeat(" + grid[0].length + ",1fr)";
+      board.replaceChildren();
+      cells.forEach((tile, i) => {
+        const turn = ["/", "\\"].includes(tile),
+          el = document.createElement(turn ? "button" : "span");
+        const r = visible.findLast((r) => r.at === i);
+        el.textContent =
+          tile === "."
+            ? r
+              ? "↑→↓←"[r.d]
+              : "·"
+            : tile === "S"
+              ? "/"
+              : tile === "Z"
+                ? "\\"
+                : tile;
+        el.style.cssText =
+          "min-width:0;min-height:32px;padding:3px;text-align:center;" +
+          (r ? "background:#c2f1a6;color:#112d39;" : "");
+        if (turn) {
+          el.disabled = limit <= 0;
+          el.onclick = () => {
+            limit--;
+            grid[Math.floor(i / grid[0].length)][i % grid[0].length] =
+              tile === "/" ? "\\" : "/";
+            step = Infinity;
+            paint();
+          };
+        }
+        board.append(el);
+      });
+      const hit = targets.filter((k) => visible.some((r) => r.at === k)).length;
+      out.textContent =
+        "↻ " +
+        limit +
+        " · " +
+        hit +
+        "/" +
+        total +
+        (hit === total && total ? " ✓" : "") +
+        (cycles.length && visible.length === path.length
+          ? " · цикл " + cycles.length
+          : "") +
+        (last
+          ? " · #" +
+            last.at +
+            " " +
+            "↑→↓←"[last.d] +
+            " " +
+            "RGB"
+              .split("")
+              .filter((v, i) => last.mask & (1 << i))
+              .join("")
+          : "");
+    }
+    function restart() {
+      const rows = level.value.trim().split(/\n/);
+      if (
+        rows.length > 11 ||
+        rows.some(
+          (r) =>
+            r.length !== rows[0].length ||
+            !/^[.SZRGB*+rgb#\/\\]{1,11}$/.test(r),
+        ) ||
+        !qs("#lightBudget").checkValidity()
+      ) {
+        out.textContent = "Проверьте карту до 11×11 и лимит";
+        return;
+      }
+      grid = rows.map((r) => [...r]);
+      limit = +qs("#lightBudget").value;
+      step = Infinity;
+      paint();
+    }
+    bind("#lightReset", restart);
+    bind("#lightStep", () => {
+      step = Number.isFinite(step) ? step + 1 : 1;
+      paint();
+    });
+    bind("#lightAll", () => {
+      step = Infinity;
+      paint();
+    });
+    restart();
+  }
+  return { collision, choices, route, planner, beam, mirrors };
+})();
+if (typeof module !== "undefined") module.exports = GridGames;
+
 function enhanceRetro(retro, draw) {
   const container = qs("aside");
   const gentle = !!get("prefs07", {}).gentle;
@@ -21035,6 +22572,7 @@ function beacons() {
   ${button("mazeGenerate", tr("Создать вместо текущей", "Replace with generated map"))}
   <p>${tr("В Robot откройте «Карта Retro», чтобы проехать по сохранённому лабиринту.", "Open Retro map in Robot to drive the saved maze.")}</p></div>`,
   );
+  GridGames.mirrors();
   const possible = () => !!mazeSteps([...walls]);
   const levels = get("levels06", []).filter(
     (r) => r?.name && validMaze(r.walls),
@@ -21932,6 +23470,7 @@ function robotWorld(script, maze = null) {
       if (invalid) stop("STOP");
     };
   }
+  const invalidateRoute = GridGames.planner(blocks, home, goal);
   const line = maze
     ? robotSearch(home, goal, (i, j) => j >= 0 && j < 81 && !blocks.has(j)).path
     : [76, 67, 58, 49, 50, 51, 52, 43, 34, 25, 16, 15, 14, 5];
@@ -22268,6 +23807,7 @@ function robotWorld(script, maze = null) {
     search = undefined;
     if (blocks.has(i)) blocks.delete(i);
     else blocks.add(i);
+    invalidateRoute();
     save("blocks", [...blocks]);
     refresh();
   };
@@ -22656,6 +24196,445 @@ function restoreWorkspace(raw) {
   if (location.hash === "#Home") route();
   else location.hash = "Home";
 }
+
+// Paper construction and paired review panels. Export only explicit, checked fields.
+const StudioDesk = (() => {
+  function paper(
+    { w, d, h, t },
+    flap = 7,
+    gap = 5,
+    minimum = 3,
+    windowW = 20,
+    windowH = 10,
+    extra = false,
+  ) {
+    if (
+      ![w, d, h, t, flap, gap, minimum, windowW, windowH].every(
+        (x) => Number.isFinite(x) && x >= 0,
+      ) ||
+      !w ||
+      !d ||
+      !h ||
+      !flap ||
+      windowW > w ||
+      gap + windowH > d
+    )
+      throw Error("Проверьте размеры окна и корпуса");
+    // Central bottom, left/right, front/back and lid. A–G are the seven remaining seams.
+    const faces = [
+      [0, 0, w, d, "Дно"],
+      [-h, 0, h, d, "Л"],
+      [w, 0, h, d, "П"],
+      [0, -h, w, h, "Зад"],
+      [0, d, w, h, "Перед"],
+      [0, -h - d, w, d, "Крышка"],
+    ];
+    const tabs = [
+      [-flap, -h, flap, h, "A"],
+      [w, -h, flap, h, "B"],
+      [-flap, d, flap, h, "C"],
+      [w, d, flap, h, "D"],
+      [-flap, -h - d, flap, d, "E"],
+      [w, -h - d, flap, d, "F"],
+      [0, -h - d - flap, w, flap, "G"],
+    ];
+    if (extra) tabs.push([-h, -flap, h, flap, "A"]);
+    const overlap = ([x, y, u, v], [a, b, c, e]) =>
+      x < a + c && x + u > a && y < b + e && y + v > b;
+    const conflicts = tabs.map(
+      (a, i) =>
+        tabs.some((b, j) => i !== j && overlap(a, b)) ||
+        faces.some((b) => overlap(a, b)),
+    );
+    const clearance = Math.min(gap, d - gap - windowH, (w - windowW) / 2);
+    const weak = windowH * windowW > 0 && clearance < minimum;
+    const bad = weak || conflicts.some(Boolean) || w - 2 * t <= 0;
+    const area =
+      [...faces, ...tabs].reduce((s, [, , a, b]) => s + a * b, 0) -
+      windowW * windowH;
+    const m = Math.max(flap, h),
+      width = w + 2 * m,
+      height = 2 * d + 2 * h + flap;
+    const orientation =
+      width <= 210 && height <= 297
+        ? "A4 ↕"
+        : width <= 297 && height <= 210
+          ? "A4 ↔"
+          : "A4 ×";
+    const text = (x, y, label) =>
+      `<text x="${x}" y="${y}" fill="black" text-anchor="middle" font-size="3">${label}</text>`;
+    const rect = ([x, y, u, v, label], fill) =>
+      `<rect x="${x}" y="${y}" width="${u}" height="${v}" fill="${fill}" stroke="black" stroke-width=".25"/>${text(x + u / 2, y + v / 2, label)}`;
+    const fold = (x, y, u, v, outer = false) =>
+      `<path d="M${x} ${y}l${u} ${v}" fill="none" stroke="white" stroke-width=".6"/><path d="M${x} ${y}l${u} ${v}" fill="none" stroke="black" stroke-width=".3" stroke-dasharray="${outer ? "1 1" : "4 1"}"/>${text(x + u / 2 + 2, y + v / 2 + 3, outer ? "−" : "+")}`;
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-m} ${-h - d - flap} ${width} ${height}" width="${width}mm" height="${height}mm" style="max-width:100%;height:auto">` +
+      faces.map((a) => rect(a, "white")).join("") +
+      tabs
+        .map((a, i) => rect(a, conflicts[i] ? "#ff837c" : "#e3ecea"))
+        .join("") +
+      [
+        [-h / 2, 3, "A"],
+        [w + h / 2, 3, "B"],
+        [-h / 2, d - 1, "C"],
+        [w + h / 2, d - 1, "D"],
+        [-h + 2, d / 2, "E"],
+        [w + h - 2, d / 2, "F"],
+        [w / 2, d + h - 1, "G"],
+      ]
+        .map((a) => text(...a))
+        .join("") +
+      [
+        fold(0, 0, 0, d),
+        fold(w, 0, 0, d),
+        fold(0, 0, w, 0),
+        fold(0, d, w, 0),
+        fold(0, -h, w, 0),
+        fold(0, -h - d, 0, d + h, true),
+        fold(w, -h - d, 0, d + h, true),
+        fold(0, d, 0, h, true),
+        fold(w, d, 0, h, true),
+        fold(0, -h - d, w, 0, true),
+      ].join("") +
+      (windowW * windowH
+        ? rect(
+            [(w - windowW) / 2, gap, windowW, windowH, "×"],
+            weak ? "#ff837c" : "#e1f3ff",
+          )
+        : "") +
+      "</svg>";
+    return {
+      faces,
+      tabs,
+      area,
+      width,
+      height,
+      inner: w - 2 * t,
+      orientation,
+      conflicts,
+      weak,
+      clearance,
+      bad,
+      svg,
+    };
+  }
+  function foldPanel() {
+    qs("#fitLab").insertAdjacentHTML(
+      "afterend",
+      `<details id="paper"><summary>Корпус из картона · SVG 1:1</summary>
+    <div class="wrap">${["Клапан", "До сгиба", "Минимум", "Окно X", "Окно Y"].map((k, i) => `<label>${k} мм<input data-paper type=number min=0 step=any value="${[7, 5, 3, 20, 10][i]}"></label>`).join("")}
+    <label><input type=checkbox id="extraFlap">Добавить второй клапан A</label><label>Шаг <input type=range min=0 max=5 value=0 id="foldStep"></label>
+    <label>Задняя надпись °<input id="foldLabel" type=range min=0 max=360 value=0 step=90></label></div>
+    <p>+ длинный штрих · внутрь. − короткий · наружу. Совместите буквы A–G. Печать 100% без полей, поворот листа по подсказке.</p>
+    <output id="foldStatus"></output><div id="foldSVG"></div><div style="height:230px;perspective:650px;overflow:hidden"><div id="foldScene" style="position:relative;left:50%;top:45%;transform-style:preserve-3d"></div></div>
+    <button id="paperSave">SVG</button></details>`,
+    );
+    let opts;
+    function draw() {
+      if (!opts) return;
+      const save = qs("#paperSave"),
+        result = qs("#foldStatus"),
+        preview = qs("#foldSVG"),
+        scene = qs("#foldScene");
+      preview.replaceChildren();
+      scene.replaceChildren();
+      save.disabled = true;
+      try {
+        const model = paper(
+          opts,
+          ...all("[data-paper]").map((el) => el.valueAsNumber),
+          qs("#extraFlap").checked,
+        );
+        const {
+          width,
+          height,
+          inner,
+          orientation,
+          area,
+          bad,
+          clearance,
+          conflicts,
+        } = model;
+        result.textContent =
+          (bad ? "⚠ " : "✓ ") +
+          width +
+          "×" +
+          height +
+          " mm · " +
+          orientation +
+          " · внутри " +
+          inner +
+          " мм · " +
+          area.toFixed(1) +
+          " мм² · зазор " +
+          clearance.toFixed(1) +
+          " мм" +
+          (conflicts.some(Boolean) ? " · перекрытие клапанов" : "");
+        preview.innerHTML = model.svg;
+        save.disabled = bad;
+        save.onclick = () =>
+          download(
+            "paper.svg",
+            model.svg.replace(' style="max-width:100%;height:auto"', ""),
+          );
+        const step = +qs("#foldStep").value,
+          { w, d, h } = opts;
+        scene.style.transform =
+          "rotateX(45deg) rotateZ(24deg) scale3d(" +
+          Array(3)
+            .fill(180 / Math.max(width, height))
+            .join(",") +
+          ") translate3d(" +
+          -w / 2 +
+          "px," +
+          -d / 2 +
+          "px,0)";
+        let back;
+        model.faces.forEach(([x, y, u, v, name], i) => {
+          const el = document.createElement("div"),
+            label = document.createElement("span");
+          label.textContent = name;
+          if (i === 3)
+            label.style.transform =
+              "rotate(" + Number(qs("#foldLabel").value) + "deg)";
+          el.append(label);
+          el.style.cssText = `position:absolute;transform-style:preserve-3d;box-sizing:border-box;display:grid;place-items:center;border:1px solid #334455;background:#b3d2edab;color:#123;font-size:9px;left:${x}px;top:${i === 5 ? -d : y}px;width:${u}px;height:${v}px;transform-origin:${["center", "right", "left", "bottom", "top", "bottom"][i]};`;
+          if (i <= step)
+            el.style.transform = [
+              "none",
+              "rotateY(90deg)",
+              "rotateY(-90deg)",
+              "rotateX(-90deg)",
+              "rotateX(90deg)",
+              "rotateX(-90deg)",
+            ][i];
+          if (i === 3) back = el;
+          (i === 5 ? back : scene).append(el);
+        });
+      } catch (e) {
+        result.textContent = e.message;
+      }
+    }
+    qs("#paper").oninput = draw;
+    return (o) => {
+      opts = o;
+      draw();
+    };
+  }
+  function assess(report, reviews) {
+    if (
+      !report.code ||
+      reviews.length !== 2 ||
+      reviews.some((r) => r.code !== report.code)
+    )
+      throw Error("Коды работ не совпадают");
+    const scale = reviews[0].scale;
+    if (
+      !Number.isInteger(scale) ||
+      scale < 1 ||
+      reviews.some((r) => r.scale !== scale || r.version !== reviews[0].version)
+    )
+      throw Error("Сначала сопоставьте шкалы и версии");
+    const scores = report.steps.map(({ title, value, required }, i) => {
+      const pair = reviews.map((r) => r.scores[i]);
+      if (
+        pair.some(
+          (x) => x !== null && (!Number.isFinite(x) || x < 0 || x > scale),
+        )
+      )
+        throw Error("Баллы вне шкалы");
+      if (pair.includes(null) && pair[0] !== pair[1])
+        throw Error("Согласуйте неприменимые критерии");
+      return { title, value, required, step: i + 1, pair };
+    });
+    const used = scores.filter((s) => s.pair[0] !== null),
+      missing = scores
+        .filter((s) => s.required && s.pair.some((v) => !v))
+        .map((s) => s.title);
+    const percent = used.length
+      ? (100 * used.reduce((s, r) => s + r.pair[0] + r.pair[1], 0)) /
+        (2 * used.length * scale)
+      : null;
+    return {
+      code: report.code,
+      scale,
+      version: reviews[0].version,
+      scores,
+      percent,
+      missing,
+    };
+  }
+  function agreement(reports) {
+    const summary = new Map();
+    for (const r of reports)
+      for (const {
+        title,
+        pair: [a, b],
+      } of r.scores) {
+        if (a === null) continue;
+        const k = title + " · " + r.version + " / " + r.scale;
+        const row = summary.get(k) ?? { count: 0, matched: 0 };
+        row.count++;
+        if (a === b) row.matched++;
+        summary.set(k, { ...row, rate: (100 * row.matched) / row.count });
+      }
+    return Object.fromEntries(summary);
+  }
+  function skills(reports) {
+    const summary = new Map();
+    for (const r of reports)
+      for (const s of r.scores) {
+        if (s.pair.includes(null)) continue;
+        const key = s.title + " · " + r.version;
+        if (!summary.has(key)) summary.set(key, []);
+        summary
+          .get(key)
+          .push({
+            code: r.code,
+            step: s.step,
+            percent: (50 * (s.pair[0] + s.pair[1])) / r.scale,
+          });
+      }
+    return Object.fromEntries(summary);
+  }
+  function mentors() {
+    qs("#answer07").insertAdjacentHTML(
+      "beforebegin",
+      `<details id="mentors"><summary>Две рецензии · сверка оценок</summary>
+     <label>Код отчёта<input id="workCode" maxlength="30" value="DEMO"></label>
+     <p>Каждая строка — критерий | наблюдение. Звёздочка отмечает обязательный шаг. В оценках по порядку укажите балл или – для неприменимого задания.</p>
+     <textarea id="workSteps" maxlength="6000">*Калибровка|4,9 В при эталоне 5 В
+Измерения|Ток 8 мА
+Оформление|Единицы указаны</textarea>
+     ${[1, 2]
+       .map(
+         (
+           i,
+         ) => `<fieldset data-review><legend>Наставник ${i}</legend><label>Код<input value="DEMO" maxlength=30></label>
+     <label>Версия<input value="1" maxlength=30></label><label>Шкала<input value=5 type=number min=1 max=100></label>
+     <label>Баллы через пробел<input placeholder="4 5 -" maxlength=200></label>
+     <label>Внутренняя заметка<textarea maxlength=1200></textarea></label></fieldset>`,
+       )
+       .join("")}
+     <div class="wrap"><button id="checkScores">Проверить и добавить в журнал</button><button id="mentorCopy">Черновик JSON</button><button id="studentCopy">Копия ученика JSON</button></div>
+     <div id="assessment"></div><pre id="skills"></pre></details>`,
+    );
+    const records = new Map(),
+      result = qs("#assessment");
+    const reference = qs("#workSteps").value;
+    for (const id of ["checkScores", "mentorCopy", "studentCopy"])
+      bind("#" + id, () => {
+        result.replaceChildren();
+        try {
+          const report = {
+            code: qs("#workCode").value.trim(),
+            steps: qs("#workSteps")
+              .value.trim()
+              .split("\n")
+              .map((s) => {
+                const [name, value] = s.split("|");
+                if (!name || !value) throw Error("Критерий | наблюдение");
+                return {
+                  title: name.replace(/^\*/, ""),
+                  value,
+                  required: name.startsWith("*"),
+                };
+              }),
+          };
+          const reviews = all("[data-review]").map((r) => {
+            const [code, version, scale, scores, privateNote] = all(
+              "input,textarea",
+              r,
+            ).map((el) => el.value.trim());
+            if (!scores || scores.split(/\s+/).length !== report.steps.length)
+              throw Error("По одному баллу на шаг");
+            return {
+              code,
+              version,
+              scale: +scale,
+              scores: scores
+                .split(/\s+/)
+                .map((v) => (/^[-–]$/.test(v) ? null : Number(v))),
+              privateNote,
+            };
+          });
+          if (id === "mentorCopy")
+            return download(
+              "draft-review.json",
+              JSON.stringify({ report, reviews }, null, 2),
+            );
+          const assessment = assess(report, reviews);
+          if (id === "studentCopy")
+            return download("review.json", JSON.stringify(assessment, null, 2));
+          records.set(report.code, assessment);
+          const demo =
+            report.code === "DEMO" &&
+            qs("#workSteps").value === reference &&
+            assessment.scale === 5;
+          for (const s of assessment.scores) {
+            const details = document.createElement("details"),
+              title = document.createElement("summary");
+            title.textContent =
+              s.step +
+              " · " +
+              s.title +
+              " · " +
+              s.pair.map((v) => v ?? "–").join(" / ") +
+              (demo ? " · эталон " + [4, 5, 5][s.step - 1] : "");
+            details.append(title, document.createTextNode(s.value));
+            result.append(details);
+          }
+          result.append(
+            (assessment.percent == null
+              ? "—"
+              : assessment.percent.toFixed(1) + "%") +
+              (assessment.missing.length
+                ? " · незачёт, обязательные шаги " +
+                  assessment.missing.join(", ")
+                : ""),
+          );
+          qs("#skills").textContent =
+            "Навыки по работам в этой сессии\n" +
+            Object.entries(skills(records.values()))
+              .map(
+                ([title, list]) =>
+                  title +
+                  " — " +
+                  list
+                    .map(
+                      (r) =>
+                        r.code +
+                        " №" +
+                        r.step +
+                        " · " +
+                        r.percent.toFixed(1) +
+                        "%",
+                    )
+                    .join(", "),
+              )
+              .join("\n") +
+            "\n\nСовпадения по навыкам в этой сессии\n" +
+            Object.entries(agreement(records.values()))
+              .map(
+                ([k, v]) =>
+                  k +
+                  " · " +
+                  v.matched +
+                  "/" +
+                  v.count +
+                  " · " +
+                  v.rate.toFixed(1) +
+                  "%",
+              )
+              .join("\n");
+        } catch (e) {
+          result.textContent = e.message;
+        }
+      });
+  }
+  return { paper, foldPanel, assess, mentors, agreement, skills };
+})();
+if (typeof module !== "undefined") module.exports = StudioDesk;
 
 // Fit checks use the dimensions of the open enclosure, in millimetres.
 // Each exercise states its projection. Only separate parts have STL buttons.
@@ -23381,6 +25360,7 @@ const FitLab = (() => {
     <div class="dual" id="fitInputs"></div><canvas id="fitDiagram" width="520" height="250"></canvas><output id="fitStatus"></output>
     ${button("fitPart", tr("Отдельная деталь STL", "Separate part STL"))}</details>`,
     );
+    const updatePaper = StudioDesk.foldPanel();
     const fabricationPreview = fabrication(print);
     const picker = qs("#fitTopic"),
       box = qs("#fitInputs"),
@@ -23468,6 +25448,7 @@ const FitLab = (() => {
     load();
     return (opts, model) => {
       fabricationPreview(opts, model);
+      updatePaper(opts);
       o = opts;
       m = model;
       show();
@@ -23594,6 +25575,81 @@ function calibrated(n, table) {
   }
   return NaN;
 }
+function climate(
+  rows,
+  {
+    phase = "water",
+    surface = 12,
+    wet = 10,
+    altitude = 0,
+    altitudeB = altitude,
+    base = 10,
+    hour = 12,
+  } = {},
+) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r[4] + " " + r[6];
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  const H = 3600000;
+  const sat = (t) => 6.112 * Math.exp((17.62 * t) / (243.12 + t));
+  return [...groups.entries()].map(([key, items]) => {
+    items.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
+    const [stamp, t, rh, p] = items.at(-1),
+      end = Date.parse(stamp),
+      height = items.at(-1)[6] === "B" ? altitudeB : altitude;
+    const prior = items.find((r) => end - Date.parse(r[0]) === 3 * H);
+    const day = new Date(end);
+    day.setHours(0, 0, 0, 0);
+    const readings = items.filter((r) => Date.parse(r[0]) >= +day);
+    const [a, b] = phase === "ice" ? [22.46, 272.62] : [17.62, 243.12];
+    const g = Math.log(rh / 100) + (a * t) / (b + t),
+      td = rh > 0 ? (b * g) / (a - g) : NaN;
+    const week = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(day);
+      d.setDate(day.getDate() + i - 6);
+      const at = items.find((r) => {
+        const z = new Date(r[0]);
+        return z.toDateString() === d.toDateString() && z.getHours() === hour;
+      });
+      return { date: d.toLocaleDateString(), value: at?.[1] ?? null };
+    });
+    const hours = new Map();
+    for (const r of readings) hours.set(new Date(r[0]).getHours(), r[1]);
+    return {
+      key,
+      phase,
+      td,
+      margin: surface - td,
+      density:
+        (216.7 *
+          (phase === "ice" ? 6.112 * Math.exp((a * t) / (b + t)) : sat(t)) *
+          rh) /
+        100 /
+        (273.15 + t),
+      height,
+      pressure:
+        Number.isFinite(height) && height >= -500 && height <= 11000
+          ? p / (1 - height / 44330) ** 5.255
+          : NaN,
+      delta: prior ? p - prior[3] : null,
+      low: Math.min(...readings.map((r) => r[1])),
+      high: Math.max(...readings.map((r) => r[1])),
+      missing: 24 - hours.size,
+      degrees:
+        [...hours.values()].reduce((s, c) => s + Math.max(0, c - base), 0) / 24,
+      psych:
+        wet > 0 && wet <= t
+          ? (100 * (sat(wet) - 0.00066 * (1 + 0.00115 * wet) * p * (t - wet))) /
+            sat(t)
+          : null,
+      week,
+    };
+  });
+}
+if (typeof module !== "undefined") module.exports = { climate };
 function weatherStation() {
   const read = (id) => qs("#" + id).valueAsNumber;
   const place = qs("#last").parentElement;
@@ -23625,6 +25681,21 @@ function weatherStation() {
   <label>${tr("Гистерезис", "Hysteresis")} °C <input id="band06" type="number" min="0" step="any" value="2"></label>
   <output id="alarm06"></output>
   <small>Magnus · γ = ln(RH/100) + 17.62T/(243.12+T) · Td = 243.12γ/(17.62−γ)</small>
+  <div class="wrap" id="climatePanel"><select id="phase06"><option value="water">${tr("Над водой", "Water")}</option><option value="ice">${tr("Над льдом", "Ice")}</option></select>
+  ${[
+    ["surface", "Поверхность °C", 12],
+    ["wet", "Влажный °C", 10],
+    ["altitude", "Высота станции A, м", 0],
+    ["altitudeB", "Высота станции B, м", 0],
+    ["base", "База °C", 10],
+    ["hour", "Местный час", 12],
+  ]
+    .map(
+      ([k, label, v]) =>
+        `<label>${label}<input type="number" id="${k}Climate" step="any" value="${v}"></label>`,
+    )
+    .join("")}</div>
+  <small>Последние местные сутки каждой серии. Последний замер каждого часа, пропуски исключены. Психрометр над водой, Tвл &gt; 0 °C.</small><pre id="climate06"></pre>
   <pre id="readings06"></pre></details>
   <details><summary>${tr("Серия измерений", "Timed series")}</summary>
   <select aria-label="Series" id="feed06"><option value="sim">${tr("Симуляция", "Simulation")}</option><option value="usb">USB · UART 115200</option></select>
@@ -23657,7 +25728,7 @@ function weatherStation() {
         .map((ch) => {
           const r = rows.findLast((r) => r[6] === ch);
           return r
-            ? `${labels[r[4]]} · ${r[6]} · ${StudioAccess.date(Date.parse(r[0]))} (${Math.floor((Date.now() - Date.parse(r[0])) / 1000)} ${tr("с", "s")}) · ${fmt(r[1])}°C · ${fmt(r[2])}% · ${StudioAccess.unit(r[3], "hPa")} · Td ${fmt(dewPoint(r[1], r[2]))}°C`
+            ? `${labels[r[4]]} · ${r[6]} · ${StudioAccess.date(Date.parse(r[0]))} (${Math.floor((Date.now() - Date.parse(r[0])) / 1000)} ${tr("с", "s")}) · ${fmt(r[1])}°C · ${fmt(r[2])}% · ${StudioAccess.unit(r[3], "hPa")} · Td (H₂O, liquid) ${fmt(dewPoint(r[1], r[2]))}°C`
             : "";
         })
         .filter(Boolean)
@@ -23697,6 +25768,50 @@ function weatherStation() {
       Math.max(0, read("first06") - 1),
       read("last06") || rows.length,
     );
+    qs("#climate06").textContent = climate(chosen, {
+      phase: qs("#phase06").value,
+      ...Object.fromEntries(
+        ["surface", "wet", "altitude", "altitudeB", "base", "hour"].map((k) => [
+          k,
+          read(k + "Climate"),
+        ]),
+      ),
+    })
+      .map(
+        (g) =>
+          g.key +
+          " · " +
+          (g.phase === "ice" ? "иней (лёд)" : "роса (вода)") +
+          " " +
+          fmt(g.td) +
+          " °C · запас " +
+          fmt(g.margin) +
+          " °C · " +
+          fmt(g.density) +
+          " g/m³" +
+          "\nh = " +
+          fmt(g.height) +
+          " м · p₀ " +
+          (Number.isFinite(g.pressure) ? fmt(g.pressure) : "⚠ −500…11000 м") +
+          " hPa · Δ3h " +
+          (g.delta === null ? "—" : fmt(g.delta)) +
+          " hPa · RH₂ " +
+          (g.psych == null || g.psych < 0 ? "—" : fmt(g.psych) + "%") +
+          "\n" +
+          fmt(g.low) +
+          " … " +
+          fmt(g.high) +
+          " °C · без наблюдений " +
+          g.missing +
+          " h · " +
+          fmt(g.degrees) +
+          " °C·d" +
+          "\n" +
+          g.week
+            .map((d) => d.date + " " + (d.value == null ? "—" : fmt(d.value)))
+            .join(" · "),
+      )
+      .join("\n\n");
     const tag = qs("#sync06").value;
     const ctx = qs("#series06").getContext("2d");
     ctx.fillStyle = "#102937";
@@ -24768,7 +26883,7 @@ function caseDesigner(name) {
   const message = qs("#caseFit");
   const exports = ["baseSTL", "lidSTL", "panelSVG"];
   const printOutput = Print07.init(refresh);
-  const fit=FitLab.mount(printOutput);
+  const fit = FitLab.mount(printOutput);
   if (studioShell) {
     const flow = currentDraft().p,
       board = Graph.boards[flow.board];
@@ -24828,7 +26943,7 @@ function caseDesigner(name) {
       if (o.cable) o.ports.push([value("Entry"), o.cable, o.cable]);
       const model = Print07.features(o, enclosure(o));
       Print07.section(o, model);
-      fit(o,model);
+      fit(o, model);
       qs("#mass07").disabled = false;
       qs("#mass07").onclick = printOutput(model.base);
       casePreview(qs("#caseView"), model, o);
@@ -24853,7 +26968,7 @@ function caseDesigner(name) {
               )();
       });
     } catch (err) {
-      fit(null,null);
+      fit(null, null);
       message.dataset.fault = true;
       message.textContent = "× " + err.message + minimum;
       qs("#mass07").disabled = true;
@@ -26426,7 +28541,7 @@ function renderFlight(action) {
     fetch("/fpv.html", {
       signal: request.signal,
       redirect: "error",
-      integrity: "sha256-UTpWJGxt28JYhErv1UiiA4/Q2BJ2EIUHmbbOHhhN7xg=",
+      integrity: "sha256-ng95maP2PzepdN6zyhIdnkIPwmEQfU51EByTeGieVQM=",
     })
       .then((r) => {
         if (!r.ok) throw Error(r.status);
@@ -29101,7 +31216,13 @@ const Classroom07 = (() => {
  <p>Для проектора откройте отдельный скачанный файл. Он содержит только условие и код урока.</p>
  <details><summary>Преподаватель · раздать задание</summary>
  <p>Исходная схема попадёт в файл ученика. Выберите заготовку без готового решения. Имя, заметки и история удаляются.</p>
- <div class="wrap">${button("starter07", "Взять текущую схему")}${button("template07", "Скачать урок JSON")}${button("offline07", "Комплект ZIP")}</div><pre id="starterView"></pre></details>
+ <div class="wrap">${button("starter07", "Взять текущую схему")}${button("template07", "Скачать урок JSON")}${button("offline07", "Комплект ZIP")}</div><fieldset><legend>Открытый практикум · Super Bot</legend>
+ <label>Тема <input id="clubTitle" maxlength="40" value="Кнопка и светодиод"></label>
+ <label>Редакция <input id="clubVersion" type="number" min="1" max="9999" value="1"></label>
+ <label>Минут <input id="clubTime" type="number" min="5" max="240" value="45"></label>
+ <label>Уровень <select id="clubLevel"><option value="1">Базовый</option><option value="2">Продолжение</option></select></label>
+ <p>В файл попадут только эти поля, код урока, открытая инструкция и список типов блоков. При изменении урока увеличьте редакцию.</p>
+ ${button("club07","Выгрузить для кружка")}</fieldset><pre id="starterView"></pre></details>
  <div class="wrap"><label>Загрузить урок <input type=file id="loadLesson" accept=".json"></label>${button("openLesson", "Открыть заготовку")}${button("ready07", "Готовность класса")}</div>
  <details open><summary>Ученик · текущая схема</summary>
  <div class="wrap"><input placeholder="Код ученика" maxlength=32 id="student07">${button("verify07", "Проверить")}${button("work07", "Сдать JSON")}</div>
@@ -29136,6 +31257,7 @@ const Classroom07 = (() => {
  <div class="wrap"><label>Команда <input id="teamCode" maxlength=32></label><select aria-label="Тема" id="selectTopic"></select>${button("bookTopic", "Занять место")}${button("cancelTopic", "Снять запись")}</div><pre id="bookings"></pre></details>
  <output role=status id="answer07"></output></div>`,
     );
+    StudioDesk.mentors();
     const out = qs("#answer07"),
       id = qs("#lessonId"),
       pattern = qs("#expected07"),
@@ -29355,6 +31477,18 @@ const Classroom07 = (() => {
       sync();
       dismiss();
       openProject(l.starter, "Урок " + l.id);
+    });
+    action("club07", () => {
+      const { id, starter } = sync();
+      const title = qs("#clubTitle").value.trim();
+      const edition = +qs("#clubVersion").value, minutes = +qs("#clubTime").value;
+      check(title && Number.isInteger(edition) && edition >= 1 && edition <= 9999 &&
+        Number.isInteger(minutes) && minutes >= 5 && minutes <= 240);
+      download("open-lesson.json",json({
+        format:"MangoStudio/Club1",id,title,edition,minutes,level:+qs("#clubLevel").value,
+        parts:starter.nodes.map(n=>n.type),
+        task:"Соедините кнопку и светодиод в Flow. Проверьте схему на трёх входах 0, 1, 0."
+      }));
     });
     action("template07", () => download("lesson.json", json(sync())));
     action("offline07", async () => {

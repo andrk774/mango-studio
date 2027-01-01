@@ -722,6 +722,7 @@ const FitLab = (() => {
     <div class="dual" id="fitInputs"></div><canvas id="fitDiagram" width="520" height="250"></canvas><output id="fitStatus"></output>
     ${button("fitPart", tr("Отдельная деталь STL", "Separate part STL"))}</details>`,
     );
+    const updatePaper = StudioDesk.foldPanel();
     const fabricationPreview = fabrication(print);
     const picker = qs("#fitTopic"),
       box = qs("#fitInputs"),
@@ -809,6 +810,7 @@ const FitLab = (() => {
     load();
     return (opts, model) => {
       fabricationPreview(opts, model);
+      updatePaper(opts);
       o = opts;
       m = model;
       show();

@@ -52,6 +52,7 @@ export function tiltProjection(frame, gate, tilt, fov, aspect) {
       .sub(new Vector3().fromArray(frame, 1))
       .applyQuaternion(camera);
   return {
+    depth: target ? -target.z : null,
     horizon: [up.x * aspect * span, up.y * span, -up.z],
     gate:
       target && target.z < -0.001
@@ -326,4 +327,187 @@ export function preflight({ panel, touch }) {
     el.addEventListener("input", paint);
   window.addEventListener("resize", paint);
   paint();
+}
+
+// The ray and each oriented box are transformed to the same local frame.
+export function occluded(a, b, objects = []) {
+  return objects.some(([kind, x, z, w, d, h, y, , angle = 0]) => {
+    if (kind === "road") return false;
+    const project = ([u, v, s]) => [
+      (u - x) * Math.cos(angle) - (s - z) * Math.sin(angle),
+      v - y - h / 2,
+      (u - x) * Math.sin(angle) + (s - z) * Math.cos(angle),
+    ];
+    const origin = project(a),
+      goal = project(b);
+    let near = 0,
+      far = 1;
+    for (const [i, extent] of [w / 2, h / 2, d / 2].entries()) {
+      const t = goal[i] - origin[i];
+      if (Math.abs(t) < 1e-9) {
+        if (Math.abs(origin[i]) > extent) return false;
+        continue;
+      }
+      const first = (-extent - origin[i]) / t,
+        last = (extent - origin[i]) / t;
+      near = Math.max(near, Math.min(first, last));
+      far = Math.min(far, Math.max(first, last));
+      if (near > far) return false;
+    }
+    return far > 0 && near < 1;
+  });
+}
+export function framing(
+  r,
+  {
+    gate = 0,
+    motion = null,
+    third = [1 / 3, 1 / 3],
+    width = 2,
+    deadline = 3,
+    min = 0.08,
+    max = 0.3,
+    fov = 90,
+    aspect = 16 / 9,
+  } = {},
+) {
+  const shots = [0, 0, 0],
+    best = [0, 0, 0],
+    takes = [null, null, null],
+    trace = [];
+  const scaleOf = (width) => (width < min ? 0 : width <= max ? 1 : 2);
+  let hidden = null,
+    longest = null,
+    arc = 0,
+    orbit = false,
+    steady = 0,
+    visible = 0,
+    first = null,
+    revealed = null,
+    barrier = null,
+    lift = null,
+    previous;
+  for (const frame of r.frames) {
+    const t = frame[0],
+      eye = frame.slice(1, 4),
+      target = motion ? motion(t) : r.course.points[gate];
+    const { gate: point, depth } = tiltProjection(
+      frame,
+      target,
+      r.config.tilt,
+      fov,
+      aspect,
+    );
+    const size =
+      depth > 0
+        ? width / (2 * depth * aspect * Math.tan((fov * Math.PI) / 360))
+        : 0;
+    const inFrame = !!point && point.every((v) => Math.abs(v) <= 1);
+    const blocked = inFrame && occluded(eye, target, r.course.objects);
+    const seen = inFrame && !blocked;
+    const bearing = Math.atan2(eye[0] - target[0], eye[2] - target[2]);
+    const dt = previous ? t - previous.t : 0;
+    let lead = null,
+      direction = 0;
+    // Check the upper and lower silhouette as well as the centre ray. The
+    // exercise starts at the last fully obscured frame before the ascent.
+    if (inFrame) {
+      const edge = (sign) => [
+        target[0],
+        target[1] + (sign * width) / 2,
+        target[2],
+      ];
+      const top = occluded(eye, edge(1), r.course.objects);
+      const bottom = occluded(eye, edge(-1), r.course.objects);
+      const full =
+        Math.abs(point[0]) + size <= 1 &&
+        Math.abs(point[1]) + size * aspect <= 1;
+      if (blocked && top && bottom) barrier = { start: t, height: eye[1] };
+      else if (
+        !blocked ||
+        (!top && Math.abs(point[1] + size * aspect) <= 1) ||
+        (!bottom && Math.abs(point[1] - size * aspect) <= 1)
+      ) {
+        first ??= t;
+        if (barrier) barrier.first ??= t;
+        if (full && !blocked && !top && !bottom) {
+          revealed ??= t;
+          if (barrier && eye[1] > barrier.height) {
+            lift ??= {
+              start: barrier.start,
+              first: barrier.first,
+              end: t,
+              duration: t - barrier.start,
+              pass: t - barrier.start <= deadline,
+            };
+          }
+          barrier = null;
+        }
+      }
+    } else barrier = null;
+    if (seen) {
+      if (previous?.seen && dt > 0) {
+        const angle = bearing - previous.bearing;
+        arc += Math.atan2(Math.sin(angle), Math.cos(angle));
+        orbit ||= Math.abs(arc) >= 2 * Math.PI - 0.00001;
+        visible += dt;
+        if (size >= min && size <= max) steady += dt;
+        const velocity = (point[0] - previous.point[0]) / dt;
+        if (Math.abs(velocity) > 0.02) {
+          direction = Math.sign(velocity);
+          lead = (1 - direction * point[0]) / 2;
+        }
+        for (let i = 0; i < 3; i++) {
+          shots[i] =
+            scaleOf(size) === i && scaleOf(previous.size) === i
+              ? shots[i] + dt
+              : 0;
+          if (shots[i] > best[i]) {
+            best[i] = shots[i];
+            takes[i] = { from: Math.max(0, t - shots[i]), to: t };
+          }
+        }
+      }
+      hidden = null;
+    } else {
+      arc = 0;
+      shots.fill(0);
+      hidden ??= t;
+    }
+    if (hidden !== null && (!longest || t - hidden > longest.length))
+      longest = { start: hidden, length: t - hidden };
+    // A transition at this timestamp closes the entire preceding hidden interval.
+    if (seen && previous && !previous.seen) {
+      const start = previous.hidden;
+      if (!longest || t - start > longest.length)
+        longest = { start, length: t - start };
+    }
+    previous = {
+      t,
+      seen,
+      hidden,
+      point,
+      bearing,
+      lead,
+      direction,
+      size,
+      state: blocked ? "blocked" : seen ? "visible" : "outside",
+      offset: seen
+        ? Math.hypot(point[0] - third[0], point[1] - third[1])
+        : null,
+    };
+    trace.push(previous);
+  }
+  return {
+    trace,
+    first,
+    revealed,
+    lift,
+    longest,
+    orbit,
+    visible,
+    ratio: r.time ? steady / r.time : 0,
+    best,
+    takes,
+  };
 }

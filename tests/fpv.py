@@ -1,5 +1,6 @@
 """Browser tests. Run with dist/race.cjs on 127.0.0.1:8791. No hardware required."""
 import os
+import time
 import shutil
 import sys
 import tempfile
@@ -19,6 +20,8 @@ with sync_playwright() as p:
         page.on("console",lambda m:errors.append(m.text) if m.type=="error" and "404" not in m.text else None)
         page.set_default_timeout(30000)
         if not server:
+            # Keep network clients on the real server clock.
+            page.clock.install(time="2026-06-01T12:00:00Z")
             page.route(url,lambda r:r.fulfill(path=root/"Mango-FPV.html",content_type="text/html"))
         page.goto(url)
         page.wait_for_selector("#fly:enabled")
@@ -58,11 +61,20 @@ with sync_playwright() as p:
     expect(q("#gateNum")).to_contain_text("№1")
     click("#save")
     expect(q("#name")).to_have_text("Тест <трек>")
+    # SwiftShader can take longer than one physics frame under CI load.
+    # Use a controlled clock for the solo PB. tests/sectors.mjs separately
+    # checks that a real gap of more than one second invalidates a score.
+    a.clock.pause_at("2026-06-01T13:00:00Z")
     click("#fly")
     click("#pause")
     click('[data-act="resume"]')
     a.keyboard.down("ArrowUp")
-    a.wait_for_selector("#sheet[open]",timeout=65000)
+    for _ in range(300):
+        a.clock.fast_forward(80)
+        if q("#sheet[open]").count():
+            break
+    expect(q("#sheet[open]")).to_be_visible()
+    a.clock.resume()
     a.keyboard.up("ArrowUp")
     expect(q("h2").first).to_have_text("Личный рекорд")
     click('[data-record="0"]')
@@ -118,7 +130,20 @@ with sync_playwright() as p:
     a.click('#go')
     for page in [a,b]:
         page.wait_for_selector('#hud:visible')
-        page.keyboard.down("KeyS")
+        page.wait_for_selector("#sheet[open]",state="hidden")
+    # The loading dialog may consume an early keydown. Keep piloting both
+    # clients until both flights end, including when a window loses focus.
+    deadline=time.monotonic()+35
+    landing={a,b}
+    while landing and time.monotonic()<deadline:
+        for client in list(landing):
+            if client.locator("#sheet[open]").count() or "Ждём остальных" in client.locator("#posInfo").inner_text():
+                landing.remove(client)
+                client.keyboard.up("KeyS")
+            else:
+                client.keyboard.down("KeyS")
+        if landing:
+            a.wait_for_timeout(350)
     for page in [a,b]:
         expect(page.locator("#sheet h2")).to_have_text("Итоги гонки",timeout=40000)
         expect(page.locator("#content")).to_contain_text("Пилот Б")

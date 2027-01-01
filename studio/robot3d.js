@@ -61,6 +61,7 @@ function robotWorld(script, maze = null) {
       if (invalid) stop("STOP");
     };
   }
+  const invalidateRoute = GridGames.planner(blocks, home, goal);
   const line = maze
     ? robotSearch(home, goal, (i, j) => j >= 0 && j < 81 && !blocks.has(j)).path
     : [76, 67, 58, 49, 50, 51, 52, 43, 34, 25, 16, 15, 14, 5];
@@ -397,6 +398,7 @@ function robotWorld(script, maze = null) {
     search = undefined;
     if (blocks.has(i)) blocks.delete(i);
     else blocks.add(i);
+    invalidateRoute();
     save("blocks", [...blocks]);
     refresh();
   };

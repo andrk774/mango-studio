@@ -30,7 +30,7 @@ import {
   training,
 } from "./academy.mjs";
 import { english, flightLocale } from "./language.mjs";
-import { protocolCSV, splitDelta, phases, classes } from "./arena-rules.mjs";
+import { protocolCSV, relayDurations, splitDelta, phases, classes } from "./arena-rules.mjs";
 import {
   report,
   metrics,
@@ -900,16 +900,23 @@ function playPause() {
   if (!replay.playing) stopMovie();
   showPlay();
 }
-$("#seek").oninput = (e) => (elapsed = Number(e.target.value));
+$("#seek").oninput = (e) => {delete replay.cutIndex; elapsed=Number(e.target.value)};
 $("#analyse").onclick = () => {
   replay.playing = false;
   stopMovie();
   showPlay();
+  delete replay.cutIndex;
   replayTools(session, replay, elapsed, records, (t, playing = false) => {
     elapsed = t;
     replay.playing = playing;
     previous = performance.now();
     showPlay();
+  }, (canvas, t)=>{
+    const pose=sample(session.frames,t,session.splits);
+    art.pilot(pose, view, t, session.config, null, remote, null, null, session.independent);
+    const source=$("#sky");
+    canvas.height=Math.max(1,Math.round(canvas.width*source.height/source.width));
+    canvas.getContext("2d").drawImage(source,0,0,canvas.width,canvas.height);
   });
 };
 function pause(reason = "") {
@@ -1130,9 +1137,10 @@ function tick(now) {
     pause();
   } else if (!paused) {
     if (replay) {
-      const end = replay.loop?.[1] ?? replay.stop ?? session.time;
+      const cut=replay.plan?.cuts[replay.cutIndex];
+      const end = cut?.to ?? replay.loop?.[1] ?? replay.stop ?? session.time;
       if (replay.playing) {
-        const next = Math.min(end, elapsed + dt * replay.speed);
+        const next = Math.min(end, elapsed + dt * replay.speed * (cut?.speed??1));
         const hit =
           replay.contacts &&
           session.contacts?.find((t) => t > elapsed + 1e-6 && t <= next + 1e-5);
@@ -1151,6 +1159,11 @@ function tick(now) {
       )
         elapsed = replay.loop[0];
       if (elapsed >= end && replay.playing) {
+        if(cut&&replay.cutIndex+1<replay.plan.cuts.length){
+          elapsed=replay.plan.cuts[++replay.cutIndex].from;
+          return;
+        }
+        delete replay.cutIndex;
         if (replay.clip && playlist.length) {
           nextClip();
           return;
@@ -1161,6 +1174,7 @@ function tick(now) {
         showPlay();
       }
       $("#seek").value = elapsed;
+      $("#speed").textContent=cut?(cut.start+(elapsed-cut.from)/cut.speed).toFixed(2)+" / "+elapsed.toFixed(2)+" s · "+(cut.speed*replay.speed)+"×":replay.speed+"×";
       if (session.group && replay.follow != null) {
         remote.clear();
         session.group.forEach((pilot, i) => {
@@ -1295,6 +1309,15 @@ function openRoom() {
                 `<div class="row line"><b>${p.rank ?? i + 1}. ${escape(p.name)}</b><span>${p.end === "finish" ? fmt(p.time) : escape(p.end)}</span></div>`,
             )
             .join("") +
+          players.filter(p => p.training).map(p => {
+            const rows = relayDurations(p.training);
+            return `<details class="study" open><summary>${escape(p.name)} · ${fmt(p.time)}</summary>
+              <table><thead><tr><th>Пилот</th><th>Управление</th><th>Ожидание</th></tr></thead><tbody>
+              ${rows.map((r,i)=>`<tr><td>${escape(p.names[i])}</td><td>${fmt(r.control)}</td><td>${fmt(r.waiting)}</td></tr>`).join("")}
+              </tbody></table>
+              ${p.training.intervals.map(v=>`<p>${fmt(v.from)} – ${fmt(v.to)} · ${escape(p.names[p.ids.indexOf(v.pilot)])} · ${v.waiting?"Ожидание":"Управление"} · №${v.gate}</p>`).join("")}
+              </details>`;
+          }).join("") +
           `<div class="rack">${summary.host ? '<button id="resultsCSV">Протокол CSV</button><button id="judge">Решение судьи</button>' : ""}${summary.replays.map((r, i) => `<button data-referee="${i}">Повтор · ${phases[r.phase]}</button>`).join("")}</div>
           <details class="study"><summary>События</summary>${summary.events.map((e) => `<p>${new Date(e.stamp).toLocaleTimeString(flightLocale)} · ${escape(e.name)} · ${escape(e.note)}</p>`).join("")}</details><div class="rack"><button data-act="exit" class="orange">На главную</button></div>`,
         null,

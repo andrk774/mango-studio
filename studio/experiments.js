@@ -115,6 +115,81 @@ function calibrated(n, table) {
   }
   return NaN;
 }
+function climate(
+  rows,
+  {
+    phase = "water",
+    surface = 12,
+    wet = 10,
+    altitude = 0,
+    altitudeB = altitude,
+    base = 10,
+    hour = 12,
+  } = {},
+) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r[4] + " " + r[6];
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  const H = 3600000;
+  const sat = (t) => 6.112 * Math.exp((17.62 * t) / (243.12 + t));
+  return [...groups.entries()].map(([key, items]) => {
+    items.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
+    const [stamp, t, rh, p] = items.at(-1),
+      end = Date.parse(stamp),
+      height = items.at(-1)[6] === "B" ? altitudeB : altitude;
+    const prior = items.find((r) => end - Date.parse(r[0]) === 3 * H);
+    const day = new Date(end);
+    day.setHours(0, 0, 0, 0);
+    const readings = items.filter((r) => Date.parse(r[0]) >= +day);
+    const [a, b] = phase === "ice" ? [22.46, 272.62] : [17.62, 243.12];
+    const g = Math.log(rh / 100) + (a * t) / (b + t),
+      td = rh > 0 ? (b * g) / (a - g) : NaN;
+    const week = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(day);
+      d.setDate(day.getDate() + i - 6);
+      const at = items.find((r) => {
+        const z = new Date(r[0]);
+        return z.toDateString() === d.toDateString() && z.getHours() === hour;
+      });
+      return { date: d.toLocaleDateString(), value: at?.[1] ?? null };
+    });
+    const hours = new Map();
+    for (const r of readings) hours.set(new Date(r[0]).getHours(), r[1]);
+    return {
+      key,
+      phase,
+      td,
+      margin: surface - td,
+      density:
+        (216.7 *
+          (phase === "ice" ? 6.112 * Math.exp((a * t) / (b + t)) : sat(t)) *
+          rh) /
+        100 /
+        (273.15 + t),
+      height,
+      pressure:
+        Number.isFinite(height) && height >= -500 && height <= 11000
+          ? p / (1 - height / 44330) ** 5.255
+          : NaN,
+      delta: prior ? p - prior[3] : null,
+      low: Math.min(...readings.map((r) => r[1])),
+      high: Math.max(...readings.map((r) => r[1])),
+      missing: 24 - hours.size,
+      degrees:
+        [...hours.values()].reduce((s, c) => s + Math.max(0, c - base), 0) / 24,
+      psych:
+        wet > 0 && wet <= t
+          ? (100 * (sat(wet) - 0.00066 * (1 + 0.00115 * wet) * p * (t - wet))) /
+            sat(t)
+          : null,
+      week,
+    };
+  });
+}
+if (typeof module !== "undefined") module.exports = { climate };
 function weatherStation() {
   const read = (id) => qs("#" + id).valueAsNumber;
   const place = qs("#last").parentElement;
@@ -146,6 +221,21 @@ function weatherStation() {
   <label>${tr("Гистерезис", "Hysteresis")} °C <input id="band06" type="number" min="0" step="any" value="2"></label>
   <output id="alarm06"></output>
   <small>Magnus · γ = ln(RH/100) + 17.62T/(243.12+T) · Td = 243.12γ/(17.62−γ)</small>
+  <div class="wrap" id="climatePanel"><select id="phase06"><option value="water">${tr("Над водой", "Water")}</option><option value="ice">${tr("Над льдом", "Ice")}</option></select>
+  ${[
+    ["surface", "Поверхность °C", 12],
+    ["wet", "Влажный °C", 10],
+    ["altitude", "Высота станции A, м", 0],
+    ["altitudeB", "Высота станции B, м", 0],
+    ["base", "База °C", 10],
+    ["hour", "Местный час", 12],
+  ]
+    .map(
+      ([k, label, v]) =>
+        `<label>${label}<input type="number" id="${k}Climate" step="any" value="${v}"></label>`,
+    )
+    .join("")}</div>
+  <small>Последние местные сутки каждой серии. Последний замер каждого часа, пропуски исключены. Психрометр над водой, Tвл &gt; 0 °C.</small><pre id="climate06"></pre>
   <pre id="readings06"></pre></details>
   <details><summary>${tr("Серия измерений", "Timed series")}</summary>
   <select aria-label="Series" id="feed06"><option value="sim">${tr("Симуляция", "Simulation")}</option><option value="usb">USB · UART 115200</option></select>
@@ -178,7 +268,7 @@ function weatherStation() {
         .map((ch) => {
           const r = rows.findLast((r) => r[6] === ch);
           return r
-            ? `${labels[r[4]]} · ${r[6]} · ${StudioAccess.date(Date.parse(r[0]))} (${Math.floor((Date.now() - Date.parse(r[0])) / 1000)} ${tr("с", "s")}) · ${fmt(r[1])}°C · ${fmt(r[2])}% · ${StudioAccess.unit(r[3], "hPa")} · Td ${fmt(dewPoint(r[1], r[2]))}°C`
+            ? `${labels[r[4]]} · ${r[6]} · ${StudioAccess.date(Date.parse(r[0]))} (${Math.floor((Date.now() - Date.parse(r[0])) / 1000)} ${tr("с", "s")}) · ${fmt(r[1])}°C · ${fmt(r[2])}% · ${StudioAccess.unit(r[3], "hPa")} · Td (H₂O, liquid) ${fmt(dewPoint(r[1], r[2]))}°C`
             : "";
         })
         .filter(Boolean)
@@ -218,6 +308,50 @@ function weatherStation() {
       Math.max(0, read("first06") - 1),
       read("last06") || rows.length,
     );
+    qs("#climate06").textContent = climate(chosen, {
+      phase: qs("#phase06").value,
+      ...Object.fromEntries(
+        ["surface", "wet", "altitude", "altitudeB", "base", "hour"].map((k) => [
+          k,
+          read(k + "Climate"),
+        ]),
+      ),
+    })
+      .map(
+        (g) =>
+          g.key +
+          " · " +
+          (g.phase === "ice" ? "иней (лёд)" : "роса (вода)") +
+          " " +
+          fmt(g.td) +
+          " °C · запас " +
+          fmt(g.margin) +
+          " °C · " +
+          fmt(g.density) +
+          " g/m³" +
+          "\nh = " +
+          fmt(g.height) +
+          " м · p₀ " +
+          (Number.isFinite(g.pressure) ? fmt(g.pressure) : "⚠ −500…11000 м") +
+          " hPa · Δ3h " +
+          (g.delta === null ? "—" : fmt(g.delta)) +
+          " hPa · RH₂ " +
+          (g.psych == null || g.psych < 0 ? "—" : fmt(g.psych) + "%") +
+          "\n" +
+          fmt(g.low) +
+          " … " +
+          fmt(g.high) +
+          " °C · без наблюдений " +
+          g.missing +
+          " h · " +
+          fmt(g.degrees) +
+          " °C·d" +
+          "\n" +
+          g.week
+            .map((d) => d.date + " " + (d.value == null ? "—" : fmt(d.value)))
+            .join(" · "),
+      )
+      .join("\n\n");
     const tag = qs("#sync06").value;
     const ctx = qs("#series06").getContext("2d");
     ctx.fillStyle = "#102937";
@@ -1289,7 +1423,7 @@ function caseDesigner(name) {
   const message = qs("#caseFit");
   const exports = ["baseSTL", "lidSTL", "panelSVG"];
   const printOutput = Print07.init(refresh);
-  const fit=FitLab.mount(printOutput);
+  const fit = FitLab.mount(printOutput);
   if (studioShell) {
     const flow = currentDraft().p,
       board = Graph.boards[flow.board];
@@ -1349,7 +1483,7 @@ function caseDesigner(name) {
       if (o.cable) o.ports.push([value("Entry"), o.cable, o.cable]);
       const model = Print07.features(o, enclosure(o));
       Print07.section(o, model);
-      fit(o,model);
+      fit(o, model);
       qs("#mass07").disabled = false;
       qs("#mass07").onclick = printOutput(model.base);
       casePreview(qs("#caseView"), model, o);
@@ -1374,7 +1508,7 @@ function caseDesigner(name) {
               )();
       });
     } catch (err) {
-      fit(null,null);
+      fit(null, null);
       message.dataset.fault = true;
       message.textContent = "× " + err.message + minimum;
       qs("#mass07").disabled = true;

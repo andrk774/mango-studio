@@ -160,10 +160,10 @@ async function testTournament() {
     "Locked room, spectator, lobby and in-flight resume, qualifiers and final OK",
   );
 }
-async function testRelay() {
+async function testRelay(format = "relay") {
   const first = client({
     type: "create",
-    format: "relay",
+    format,
     name: "Relay 1",
     track: 0,
   });
@@ -176,7 +176,7 @@ async function testRelay() {
   }
   const lobby = await first.wait("lobby", (m) => m.players.length === 4);
   first.send({ type: "start" });
-  assert.equal((await first.wait("start")).phase, "relay");
+  assert.equal((await first.wait("start")).phase, format);
   const course = gates(courses[0]);
   let prev,
     switched = false;
@@ -189,6 +189,17 @@ async function testRelay() {
     assert.equal(q.names.length, 2);
     const g = course[p.pose[9]];
     if (!g || p.end) break;
+    if (p.training?.waiting) {
+      assert.equal(p.training.gate, 4);
+      assert.equal(p.training.waiting, lobby.players[2].id);
+      assert.equal(p.driver, lobby.players[0].id);
+      crew[2].send({ type: "input", leg: 0, sticks: [0, 0, 0, 0] });
+      if (p.training.ready) {
+        crew[2].send({ type: "handover", leg: 0 });
+        crew[2].send({ type: "handover", leg: 0 });
+      }
+      continue;
+    }
     const driver = p.pose[9] >= 4 ? 2 : 0;
     assert.equal(p.driver, lobby.players[driver].id);
     if (driver === 2) switched = true;
@@ -198,22 +209,36 @@ async function testRelay() {
         ? (p.pose[i] - prev.pose[i]) / (p.time - prev.time)
         : 0;
     const steer = (d, s) => clamp(0.45 * d - 0.48 * s, -1, 1);
-    crew[driver].input([
+    const sticks = [
       0,
       clamp((g.y - y) * 0.55, -1, 1),
       steer(g.x + g.dx * 1.9 - x, v(0)),
       steer(z - g.z - g.dz * 1.9, -v(2)),
-    ]);
-    crew[2 - driver].input(down);
-    if (!q.end) crew[1].input(down);
+    ];
+    crew[driver].send({ type: "input", leg: p.training?.leg, sticks });
+    crew[2 - driver].send({ type: "input", leg: 0, sticks: down });
+    if (!q.end) crew[1].send({ type: "input", leg: 0, sticks: down });
     prev = p;
   }
   const result = await first.wait("results");
   assert(switched);
+  if (format === "rehearsal") {
+    const { time, training } = result.players[0];
+    assert.deepEqual(
+      training.intervals.map((i) => i.waiting),
+      [false, true, false],
+    );
+    assert.ok(
+      Math.abs(
+        time - training.intervals.reduce((a, v) => a + v.to - v.from, 0),
+      ) < 1e-7,
+    );
+  }
   assert.equal(result.players[0].end, "finish");
   assert.equal(result.players[1].end, "Удар о препятствие");
   console.log(
-    "Two relay teams, actual control transfer at gate 4 and server finish OK",
+    format +
+      " · Two relay teams, actual control transfer at gate 4 and server finish OK",
   );
 }
 try {
@@ -241,7 +266,7 @@ try {
   assert.deepEqual(await (await share(courses[0])).json(), { id });
   assert.equal((await request("/tracks.json")).length, 1);
   await testPairing();
-  await Promise.all([testTournament(), testRelay()]);
+  await Promise.all([testTournament(), testRelay(), testRelay("rehearsal")]);
   const results = await request("/scores.json");
   assert(results.saved);
   assert(!results.pilots.some((p) => p.name === "Watcher"));
