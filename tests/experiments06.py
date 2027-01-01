@@ -142,7 +142,8 @@ with sync_playwright() as pw:
     p.wait_for_timeout(300)
     click("#play")
     click("#gridGame")
-    click("#modal details summary")
+    click("#modal details:has(#levelImport) > summary")
+    expect(q("#levelImport")).to_be_visible()
     q("#levelImport").set_input_files(
         attachment("maze.json", json.dumps({"walls": [1, 7]}))
     )

@@ -11,6 +11,7 @@ with sync_playwright() as playwright:
         args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
     )
     p = browser.new_page(viewport={"width": 840, "height": 610})
+    p.clock.install(time="2026-06-01T12:00:00Z")
     errors = []
     p.on("pageerror", lambda e: errors.append(str(e)))
     p.add_init_script(
@@ -95,10 +96,18 @@ with sync_playwright() as playwright:
     assert file.value.path().read_text().startswith("<svg")
     click("#save")
     print("3D draft survives reload. Printable plan OK", flush=True)
+    # Exercise a genuine landing error even when SwiftShader stalls for a
+    # second. A technical stop has no mistake replay (tested in sectors.mjs).
+    p.clock.pause_at("2026-06-01T13:00:00Z")
     click("#fly")
     p.keyboard.down("KeyS")
-    p.wait_for_selector("#mistake", timeout=60000)
+    for _ in range(300):
+        p.clock.fast_forward(80)
+        if p.locator("#sheet[open]").count():
+            break
+    p.clock.resume()
     p.keyboard.up("KeyS")
+    expect(p.locator("#mistake")).to_be_visible()
     click("#mistake")
     click("#analyse")
     p.fill("#tagTitle", "Повторить")
