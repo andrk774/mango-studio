@@ -191,6 +191,11 @@ with sync_playwright() as pw:
                 assert hint and not any("А" <= c <= "я" for c in hint), (mode, hint)
                 if mode == "rehearsal":
                     expect(p.locator("#formatTip")).to_contain_text("30 seconds")
+            rooms = p.locator("#rooms")
+            expect(rooms).not_to_have_text("Finding rooms…")
+            p.route("**/rooms.json", lambda route: route.abort(), times=1)
+            p.click("#refresh")
+            expect(rooms).to_have_text("Could not load the room list.")
         if selector not in ("#home", "#edit"):
             p.click("#dismiss")
     p.fill("#trackName", "Тест")
