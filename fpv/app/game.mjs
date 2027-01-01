@@ -82,7 +82,13 @@ import {
   stopMovie,
   photo,
 } from "./portable.mjs";
-import { bestFor as best, keepRecent, validRecord } from "./journal.mjs";
+import {
+  bestFor as best,
+  keepRecent,
+  validRecord,
+  blindTracks,
+  replaceScene,
+} from "./journal.mjs";
 import { visual, cinema, worldMenu, places } from "./worlds.mjs";
 import { collisions } from "./construction.mjs";
 import {
@@ -100,7 +106,7 @@ import {
 import { telemetry, sendTelemetry } from "./telemetry.mjs";
 import { normalizeModel } from "./vehicle.mjs";
 import * as controls from "./controls.mjs";
-import { online, phoneInput, phonePanel, judge } from "./online.mjs";
+import { online, phoneInput, phonePanel, judge, reviews } from "./online.mjs";
 
 const array = (key) => {
   const value = read(key, []);
@@ -750,7 +756,7 @@ function journal() {
           '</button><button id="dropFlight">Забыть</button></div>'
         : "") +
       (records.length
-        ? `<div class="rack"><button id="highlights">Лучшие участки</button><button id="sessionReport">Отчёт занятий</button></div><label>Записи<select id="recordType"><option value="all">Все полёты</option><option value="practice">Тренировка</option><option value="exam">Экзамен и зачёт</option></select></label>` +
+        ? `<div class="rack"><button id="blindTracks">Оценить траектории</button><button id="highlights">Лучшие участки</button><button id="sessionReport">Отчёт занятий</button></div><label>Записи<select id="recordType"><option value="all">Все полёты</option><option value="practice">Тренировка</option><option value="exam">Экзамен и зачёт</option></select></label>` +
           records
             .map(
               (r, i) =>
@@ -760,6 +766,47 @@ function journal() {
           '<div class="rack"><button id="erase">Очистить записи</button></div>'
         : "<p>Пока здесь пусто. Начните с прямой в лётной школе.</p>"),
   );
+  if ($("#blindTracks"))
+    $("#blindTracks").onclick = () => {
+      const quiz = blindTracks(records);
+      panel(
+        "Оценить траектории",
+        "<p>Выберите траекторию сверху. После выбора откроются номера записей и время.</p>" +
+          quiz.paths
+            .map(
+              (path, i) =>
+                '<button data-assess="' +
+                i +
+                '"><svg viewBox="0 0 100 100" width="140" height="140"><polyline points="' +
+                path +
+                '" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>' +
+                String.fromCharCode(65 + i) +
+                "</button>",
+            )
+            .join("") +
+          '<pre id="verdict" role="status"></pre><button id="backJournal">Вернуться в журнал</button>',
+      );
+      $("#backJournal").onclick = journal;
+      for (const b of all("[data-assess]"))
+        b.onclick = () => {
+          const results = quiz.choose(+b.dataset.assess);
+          $("#verdict").textContent = results
+            .map(
+              (r, i) =>
+                (r.selected ? "✓ " : "") +
+                String.fromCharCode(65 + i) +
+                " · #" +
+                r.attempt +
+                " · " +
+                r.name +
+                " · " +
+                fmt(r.time) +
+                (r.finished ? "" : " · не завершено"),
+            )
+            .join("\n");
+          for (const el of all("[data-assess]")) el.disabled = true;
+        };
+    };
   const picker = $("#replayFile");
   picker.onchange = async () => {
     const f = picker.files[0];
@@ -1258,7 +1305,7 @@ function openRoom() {
           judge(players, summary, () => this.results(players, summary));
       if ($("#resultsCSV"))
         $("#resultsCSV").onclick = () =>
-          download("Mango-race.csv", protocolCSV(players, summary.events));
+          download("Mango-race.csv", protocolCSV(players, summary.events,summary.event,reviews()));
       for (const btn of all("[data-referee]"))
         btn.onclick = () => {
           const group = summary.replays[btn.dataset.referee].players;
@@ -1354,9 +1401,11 @@ const actions = {
     const initial = fresh ? { map: 0, points: [] } : tracks[selected];
     editor(initial, custom, (c) => {
       const idx = custom ? selected : tracks.length;
-      const next = tracks.slice(courses.length);
-      if (c) next[idx - courses.length] = c;
-      else next.splice(idx - courses.length, 1);
+      const next = replaceScene(
+        tracks.slice(courses.length),
+        idx - courses.length,
+        c,
+      );
       if (!write("custom", next)) return false;
       tracks.splice(courses.length, tracks.length, ...next);
       choose(c ? idx : 0);

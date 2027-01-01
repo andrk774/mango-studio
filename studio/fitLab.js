@@ -369,6 +369,126 @@ const FitLab = (() => {
         };
       },
     );
+    add(
+      "rib",
+      t("Отверстие и ребро", "Hole and rib"),
+      [
+        ["X", 18],
+        ["Y", 20],
+        ["Ø", 8, 1],
+        ["X · rib", 20],
+        ["W", 3, 1],
+      ],
+      ({ w, d }, m, [x, y, diameter, left, width]) => {
+        const r = diameter / 2,
+          right = left + width;
+        const hit =
+          Math.hypot(
+            x - Math.min(right, Math.max(left, x)),
+            y - Math.min(d, Math.max(0, y)),
+          ) < r;
+        const bad =
+          hit || x - r < 0 || x + r > w || y - r < 0 || y + r > d || right > w;
+        return {
+          bad,
+          boxes: [[left, 0, right, d, hit ? red : blue]],
+          circle: [x, y, r, hit ? red : green],
+          info: hit ? t("Отверстие ↔ ребро", "Hole ↔ rib") : "Ø " + diameter,
+        };
+      },
+    );
+    add(
+      "fastener",
+      t("Винт и глухая стойка", "Screw and blind standoff"),
+      [
+        ["L", 12, 1],
+        ["H", 8, 1],
+        ["Δ", 1, 0],
+        ["min", 3, 0],
+        ["gap", 1, 0],
+      ],
+      ({ w, t: wall }, m, [length, depth, reserve, bite, gap]) => {
+        const limit = wall + depth - reserve,
+          minimum = wall + bite,
+          contact = wall + depth + gap,
+          penetration = Math.max(0, length - contact);
+        const bad = length > limit || length < minimum;
+        return {
+          bad,
+          height: Math.max(length, contact + 4),
+          boxes: [
+            [0, 0, w, wall, blue],
+            [w / 2 - 4, wall, w / 2 + 4, wall + depth, gold],
+            [
+              w / 2 - 6,
+              contact,
+              w / 2 + 6,
+              contact + 4,
+              penetration ? red : green,
+            ],
+            [w / 2 - 1, 0, w / 2 + 1, length, bad ? red : green],
+          ],
+          info:
+            "L " +
+            fmt(minimum) +
+            "…" +
+            fmt(limit) +
+            " mm · " +
+            t("Проникновение ", "Penetration ") +
+            fmt(penetration) +
+            " mm",
+        };
+      },
+    );
+    add(
+      "coupon",
+      t("Пробник выреза · передняя стенка", "Front wall cutout coupon"),
+      [
+        ["X %", 100, 50, 150],
+        ["Y %", 100, 50, 150],
+        ["Z %", 100, 50, 150],
+        ["Flip", ["→", "←"]],
+      ],
+      ({ t: wall, w }, m, [kx, ky, kz, direction]) => {
+        const port = m.faces?.find(
+          (v) => v[1] === 0 && v[3] > v[0] && v[5] > v[2],
+        );
+        if (!port)
+          return {
+            bad: true,
+            info: t(
+              "Добавьте разъём на передней стенке",
+              "Add a front cutout first",
+            ),
+            boxes: board(m),
+          };
+        const x = direction === "→" ? port[0] : w - port[3];
+        const rw = ((port[3] - port[0]) * kx) / 100,
+          rh = ((port[5] - port[2]) * ky) / 100,
+          th = (wall * kz) / 100;
+        const width = rw + 10,
+          height = rh + 10;
+        return {
+          width,
+          height,
+          bad: false,
+          info:
+            "X " +
+            fmt(x) +
+            " mm · " +
+            [rw, rh, th].map(fmt).join(" × ") +
+            " mm",
+          boxes: [
+            [0, 0, width, height, blue],
+            [5, 5, 5 + rw, 5 + rh, "#0d283b"],
+          ],
+          part: {
+            add: [[0, 0, 0, width, height, th]],
+            cut: [[5, 5, 0, 5 + rw, 5 + rh, th]],
+          },
+        };
+      },
+    );
     return specs;
   };
   function board(m) {
@@ -376,6 +496,219 @@ const FitLab = (() => {
       [...plan(m.view), green],
       ...m.posts.map((v) => [...plan(v), gold]),
     ];
+  }
+  function adjust(part, o, scale, reflect = false, revision = "") {
+    if (
+      !Array.isArray(scale) ||
+      scale.length !== 3 ||
+      scale.some((v) => !Number.isFinite(v) || v < 0.95 || v > 1.05)
+    )
+      throw Error("95…105%");
+    if (!/^\d{0,2}$/.test(revision)) throw Error("00…99");
+    const convert = (b) => {
+      const e = b.slice();
+      if (reflect) {
+        e[0] = o.w - b[3];
+        e[3] = o.w - b[0];
+      }
+      return e;
+    };
+    const add = part.add.map(convert),
+      cut = part.cut.map(convert);
+    if (revision) {
+      // Recessed seven-segment digits on the inside rear face. Preserve at least two nozzle widths.
+      const depth = Math.min(0.5, o.t - 2 * o.nozzle);
+      if (depth < 0.25 || o.h < 18 || o.w < 34)
+        throw Error("Малая толщина или высота стенки");
+      const font = [
+        "012345",
+        "12",
+        "01643",
+        "01623",
+        "5612",
+        "05623",
+        "056234",
+        "012",
+        "0123456",
+        "012356",
+      ];
+      const strokes = [
+        [1, 8, 4, 9],
+        [4, 5, 5, 8],
+        [4, 1, 5, 4],
+        [1, 0, 4, 1],
+        [0, 1, 1, 4],
+        [0, 5, 1, 8],
+        [1, 4, 4, 5],
+      ];
+      const z = (o.h - 9) / 2;
+      for (const [digit, n] of [...revision].entries()) {
+        const x = o.w / 2 - 3 * revision.length + 6 * digit;
+        for (const i of font[n]) {
+          const [a, b, c, e] = strokes[i];
+          cut.push([
+            x + a + 0.12,
+            o.d - o.t,
+            z + b + 0.12,
+            x + c - 0.12,
+            o.d - o.t + depth,
+            z + e - 0.12,
+          ]);
+        }
+      }
+    }
+    const scaled = (b) => b.map((v, i) => v * scale[i % 3]);
+    return { add: add.map(scaled), cut: cut.map(scaled) };
+  }
+  function slice(part, plane) {
+    return ["add", "cut"].flatMap((k) =>
+      part[k]
+        .filter((b) => b[1] <= plane && b[4] > plane)
+        .map((b) => [k, b[0], b[2], b[3] - b[0], b[5] - b[2]]),
+    );
+  }
+  function tiles(o, faces) {
+    const rows = [];
+    for (let y = 0; y < o.h; y += 250)
+      for (let x = 0; x < o.w; x += 175) rows.push({ x, y });
+    return rows.map(
+      ({ x, y }) =>
+        '<section style="break-after:page">X ' +
+        x +
+        " mm · Z " +
+        y +
+        ' mm · 100%<br><svg xmlns="http://www.w3.org/2000/svg" width="185mm" height="260mm" viewBox="' +
+        [x - 5, y - 5, 185, 260].join(" ") +
+        '" stroke="black" stroke-width=".2" fill="none"><rect width="' +
+        o.w +
+        '" height="' +
+        o.h +
+        '"/>' +
+        faces
+          .map(
+            (a) =>
+              '<rect x="' +
+              a[0] +
+              '" y="' +
+              (o.h - a[5]) +
+              '" width="' +
+              (a[3] - a[0]) +
+              '" height="' +
+              (a[5] - a[2]) +
+              '"/>',
+          )
+          .join("") +
+        [x, x + 175]
+          .flatMap((u) =>
+            [y, y + 250].map(
+              (v) => '<path d="M' + (u - 3) + " " + v + 'h6m-3 -3v6"/>',
+            ),
+          )
+          .join("") +
+        '<path d="M' +
+        x +
+        " " +
+        (y + 254) +
+        'h100" stroke-width=".5"/></svg></section>',
+    );
+  }
+  function fabrication(print) {
+    const box = document.createElement("details");
+    box.id = "fabTools";
+    box.innerHTML =
+      '<summary>Корпус · печать и сечение</summary><p>Позиции сборки от крышки к основанию. Сечение по глубине от фасада в мм.</p><pre>1 · Крышка\n2 · Плата\n3 · Лоток</pre><svg viewBox="0 0 240 110" width="240"><g fill="#209888"><path d="M10 14l26 -12h110l-26 12z"/><path fill="#436499" d="M29 55l20 -10h85l-20 10z"/><path d="M10 83L36 71H146L120 83Z M10 83h110v20H10z M120 83l26 -12v20l-26 12z"/></g><g fill="currentColor"><text x="160" y="16">1</text><text x="160" y="55">2</text><text x="160" y="95">3</text></g></svg>' +
+      '<label>Y <input id="fabDepth" type="range" min="0" max="100" value="0" step=".1"></label><div id="fabSlice"></div>' +
+      ["X", "Y", "Z"]
+        .map(
+          (k) =>
+            "<label>" +
+            k +
+            ' % <input type="number" data-scale min="95" max="105" step=".01" value="100"></label>',
+        )
+        .join("") +
+      '<label><input type="checkbox" id="fabMirror"> Отразить по X (проверьте расположение разъёмов)</label>' +
+      '<label>Ревизия внутри лотка · 0–99 <input id="fabMark" type="text" maxlength="2" inputmode="numeric"></label>' +
+      "<p>Размеры указаны до общей компенсации усадки. Для раздельных поправок задайте общую усадку 0.</p>" +
+      '<output id="fabInfo"></output><button id="fabTray">Лоток ± STL</button><button id="fabLid">Крышка ± STL</button>' +
+      '<button id="fabPages">Исходный фасад A4 · метки совмещения · линия 100 мм</button>';
+    qs("#fitLab").after(box);
+    const plane = qs("#fabDepth");
+    let opts, m;
+    function render() {
+      const tray = qs("#fabTray"),
+        lid = qs("#fabLid"),
+        output = qs("#fabInfo");
+      tray.disabled = lid.disabled = true;
+      qs("#fabPages").disabled = !m;
+      qs("#fabSlice").replaceChildren();
+      if (!m) {
+        output.textContent = "—";
+        return;
+      }
+      try {
+        const factors = all("[data-scale]", box).map(
+          (i) => i.valueAsNumber / 100,
+        );
+        const mirror = qs("#fabMirror").checked;
+        const part = adjust(
+          m.base,
+          opts,
+          factors,
+          mirror,
+          qs("#fabMark").value,
+        );
+        const cover = adjust(m.cover, opts, factors, mirror);
+        const w = opts.w * factors[0],
+          d = opts.d * factors[1],
+          h = opts.h * factors[2];
+        plane.max = d;
+        const y = +plane.value;
+        qs("#fabSlice").innerHTML =
+          '<svg viewBox="0 0 ' +
+          w +
+          " " +
+          h +
+          '" style="width:100%;max-height:180px;background:#133044">' +
+          slice(part, y)
+            .map(
+              ([k, x, z, width, height]) =>
+                '<rect fill="' +
+                (k === "add" ? "#ffba73" : "#133044") +
+                '" x="' +
+                x +
+                '" y="' +
+                (h - z - height) +
+                '" width="' +
+                width +
+                '" height="' +
+                height +
+                '"/>',
+            )
+            .join("") +
+          "</svg>";
+        output.textContent =
+          [w, d, h].map((n) => n.toFixed(2)).join(" × ") +
+          " mm · Y " +
+          y.toFixed(2);
+        tray.onclick = print(part, "Tray-adjusted.stl");
+        lid.onclick = print(cover, "Lid-adjusted.stl");
+        tray.disabled = lid.disabled = false;
+      } catch (err) {
+        output.textContent = err.message;
+      }
+    }
+    box.oninput = render;
+    qs("#fabPages").onclick = () =>
+      download(
+        "Panel-A4.html",
+        '<!doctype html><meta charset="utf-8"><style>@page{size:A4;margin:9mm}body{margin:0;font:10pt sans-serif}</style>' +
+          tiles(opts, m.faces).join(""),
+      );
+    return (o, model) => {
+      opts = o;
+      m = model;
+      render();
+    };
   }
   function mount(print) {
     const cases = sources(tr);
@@ -389,6 +722,7 @@ const FitLab = (() => {
     <div class="dual" id="fitInputs"></div><canvas id="fitDiagram" width="520" height="250"></canvas><output id="fitStatus"></output>
     ${button("fitPart", tr("Отдельная деталь STL", "Separate part STL"))}</details>`,
     );
+    const fabricationPreview = fabrication(print);
     const picker = qs("#fitTopic"),
       box = qs("#fitInputs"),
       out = qs("#fitStatus"),
@@ -421,6 +755,7 @@ const FitLab = (() => {
           bad,
           info,
           line,
+          circle,
           part,
         } = spec.run(o, m, values);
         const k = Math.min(480 / width, 220 / height),
@@ -432,6 +767,14 @@ const FitLab = (() => {
         for (const [x, y, u, v, col] of boxes) {
           c.fillStyle = col;
           c.fillRect(dx + x * k, dy - v * k, (u - x) * k, (v - y) * k);
+        }
+        if (circle) {
+          const [x, y, r, color] = circle;
+          c.beginPath();
+          c.arc(dx + x * k, dy - y * k, r * k, 0, 2 * Math.PI);
+          c.strokeStyle = color;
+          c.lineWidth = 3;
+          c.stroke();
         }
         if (line) {
           const [x, y, u, v] = line;
@@ -465,11 +808,12 @@ const FitLab = (() => {
     box.oninput = show;
     load();
     return (opts, model) => {
+      fabricationPreview(opts, model);
       o = opts;
       m = model;
       show();
     };
   }
-  return { sources, mount };
+  return { sources, mount, adjust, slice, tiles };
 })();
 if (typeof module !== "undefined") module.exports = FitLab;

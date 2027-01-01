@@ -1,4 +1,12 @@
-import { blocked, transform } from "./scene-tools.mjs";
+import {
+  arch,
+  outside,
+  planSVG,
+  blocked,
+  transform,
+  spliceBoundary,
+  restoreGroup,
+} from "./scene-tools.mjs";
 import * as T from "three";
 
 import {
@@ -9,7 +17,7 @@ import {
   randomRoute,
   footprints,
 } from "./maps.mjs";
-import { $, panel, read, write, escape } from "./ui.mjs";
+import { $, panel, read, write, escape, download } from "./ui.mjs";
 import { start, validateTrack, gates, clamp, vehicle } from "./course.mjs";
 
 export function loadMesh(data) {
@@ -277,6 +285,16 @@ export function workshop(course, commit) {
  <label>Выше центра, м<input type="number" id="eyeHeight" value="0"></label>
  <button id="visibility">Видимость следующих ворот</button>
  </details>
+ <details class="study"><summary>Обзор сцены</summary>
+ <label>Без декораций в редакторе<input type="checkbox" id="bareScene"></label>
+ <label>Арка по X, м · две стойки и перекладина<input type="number" id="span" min="2" max="40" value="8"></label>
+ <label>Стойки<select id="postType"><option value="wall">Стены</option><option value="crate">Контейнеры</option><option value="block">Блоки</option></select></label>
+ <button id="addArch">Вставить в центре обзора</button><button id="planSvg">План и перечень SVG</button>
+ <button id="outside">За границей ±50 м</button><div id="beyond"></div>
+ <button id="lightCompare">День и вечер</button><div id="lighting"></div>
+ <button id="pinEye">Запомнить вид</button><button id="tourScene">Показать по порядку</button>
+ <button id="stopTour">Остановить</button><button id="resetEye">К центру</button>
+ <output id="tourStep"></output></details>
  <details class="study"><summary>Права на импортируемую модель</summary><label>Автор<input id="author" maxlength="160"></label><label>Лицензия<input id="license" maxlength="160"></label><small>Заполните до импорта. Неизвестные поля будут отмечены в комплекте.</small></details>
  <details class="study"><summary>Библиотека фрагментов</summary><p>Включите «Группа» и выберите несколько объектов. Вставленный фрагмент можно перемещать целиком.</p>
  <button id="storeSet">Запомнить группу</button><label>Группа<select id="savedSets"></select></label>
@@ -284,6 +302,7 @@ export function workshop(course, commit) {
  <div class="rack"><button id="back" class="orange">К схеме</button><button id="undo" >Отменить правку</button></div>`,
     () => {
       disposed = true;
+      clearInterval(touring);
       window.removeEventListener("pagehide", save);
       clear(scene);
       renderer.dispose();
@@ -331,6 +350,10 @@ export function workshop(course, commit) {
     );
     if (history.length > 12) history.shift();
   };
+  const eyes = [];
+  let centreX = 0,
+    centreZ = 0,
+    touring;
   function draw() {
     clear(objects);
     const startMesh = new T.Mesh(
@@ -379,7 +402,9 @@ export function workshop(course, commit) {
       obj.userData.ref = points[i];
       objects.add(obj);
     });
-    for (const p of props) if (visible(p)) addProp(objects, p).userData.ref = p;
+    if (!$("#bareScene").checked)
+      for (const p of props)
+        if (visible(p)) addProp(objects, p).userData.ref = p;
     objects.children.forEach((o) => {
       if (
         selected &&
@@ -392,7 +417,9 @@ export function workshop(course, commit) {
       Math.sin(pitch) * 200,
       Math.cos(yaw) * Math.cos(pitch) * 200,
     );
-    cam.lookAt(0, 0, 0);
+    cam.position.x += centreX;
+    cam.position.z += centreZ;
+    cam.lookAt(centreX, 0, centreZ);
     renderer.render(scene, cam);
   }
   function at(e) {
@@ -584,6 +611,7 @@ export function workshop(course, commit) {
   $("#lockLayer").onchange = (e) => {
     snapshot();
     layers[layer].locked = e.target.checked;
+    for (const p of grouped) if (!editable(p)) grouped.delete(p);
     select(null);
     showLayers();
     save();
@@ -604,13 +632,16 @@ export function workshop(course, commit) {
   };
   $("#transform").onclick = () => {
     try {
-      if (!grouped.size) throw Error("Выберите объекты");
+      if (!grouped.size || [...grouped].some((p) => !editable(p)))
+        throw Error("Выберите объекты открытого слоя");
       const [x, z, tx, tz, degrees] = ["ox", "oz", "tx", "tz", "angleDeg"].map(
         (k) => $("#" + k).valueAsNumber,
       );
       const orientations = gates(draft());
+      const change = [...grouped];
+      transform(structuredClone(change), [x, z], [tx - x, tz - z], degrees);
       snapshot();
-      transform([...grouped], [x, z], [tx - x, tz - z], degrees);
+      transform(change, [x, z], [tx - x, tz - z], degrees);
       points.forEach((p, i) => {
         if (grouped.has(p))
           gateInfo.set(p, {
@@ -688,6 +719,7 @@ export function workshop(course, commit) {
         { ...sets[+$("#savedSets").value], name: "Фрагмент" },
         { allowEmpty: true },
       );
+      data.points = spliceBoundary(points, data.points);
       const items = [...data.points, ...(data.objects || [])];
       if (!items.length || points.length + data.points.length > 24)
         throw Error("Нет места для ворот");
@@ -725,13 +757,11 @@ export function workshop(course, commit) {
   $("#undo").onclick = () => {
     if (history.length) {
       collision = measure = null;
-      const [p, o, info, previousLayers] = history.pop();
-      layers.splice(0, layers.length, ...previousLayers);
+      restoreGroup(history, points, props, layers, gateInfo);
+      grouped.clear();
       layer = Math.min(layer, layers.length - 1);
       showLayers();
-      p.forEach((point, i) => gateInfo.set(point, info[i]));
-      points.splice(0, points.length, ...p);
-      props.splice(0, props.length, ...o);
+
       select(null);
       save();
     }
@@ -868,6 +898,110 @@ export function workshop(course, commit) {
         " м. Проверьте развороты в полёте.";
     } catch (e) {
       hint.textContent = e.message;
+    }
+  };
+  $("#bareScene").onchange = () => {
+    select(null);
+    draw();
+  };
+  $("#planSvg").onclick = () =>
+    download("Mango-arena.svg", planSVG(points, props));
+  $("#resetEye").onclick = () => {
+    clearInterval(touring);
+    centreX = centreZ = 0;
+    draw();
+  };
+  $("#addArch").onclick = () => {
+    try {
+      if (layers[layer].locked || $("#bareScene").checked)
+        throw Error("Выберите открытый слой и включите декорации");
+      const rows = arch(
+        centreX,
+        centreZ,
+        $("#span").valueAsNumber,
+        $("#postType").value,
+      );
+      checkedProps([...props, ...rows]);
+      snapshot();
+      select(null);
+      for (const p of rows) {
+        setLayer(p, layer);
+        props.push(p);
+        grouped.add(p);
+      }
+      selected = rows[0];
+      save();
+      draw();
+      hint.textContent = "Добавлена арка. Проверьте свободный пролёт.";
+    } catch (e) {
+      hint.textContent = e.message;
+    }
+  };
+  $("#outside").onclick = () => {
+    const box = $("#beyond");
+    box.replaceChildren();
+    props.forEach((p, i) => {
+      if (!outside(p)) return;
+      const b = document.createElement("button");
+      b.textContent = i + 1 + " · " + kinds[p[0]];
+      b.onclick = () => {
+        if (!props.includes(p)) return $("#outside").click();
+        clearInterval(touring);
+        centreX = p[1];
+        centreZ = p[2];
+        $("#bareScene").checked = false;
+        cut = 40;
+        $("#cut").value = cut;
+        select(p);
+      };
+      box.append(b);
+    });
+    if (!box.childElementCount) box.textContent = "Всё внутри";
+  };
+  $("#pinEye").onclick = () => {
+    if (eyes.length < 24) eyes.push([yaw, pitch, centreX, centreZ]);
+    $("#tourStep").textContent = eyes.length + " / 24";
+  };
+  $("#tourScene").onclick = () => {
+    clearInterval(touring);
+    let i = 0;
+    const advance = () => {
+      if (disposed || i >= eyes.length) {
+        clearInterval(touring);
+        return;
+      }
+      [yaw, pitch, centreX, centreZ] = eyes[i++];
+      $("#tourStep").textContent = i + " / " + eyes.length;
+      draw();
+    };
+    if (!eyes.length) return (hint.textContent = "Запомните хотя бы один вид");
+    advance();
+    touring = setInterval(advance, 1500);
+  };
+  $("#stopTour").onclick = () => clearInterval(touring);
+  $("#lightCompare").onclick = () => {
+    const box = $("#lighting");
+    box.replaceChildren();
+    const old = scene.background.clone(),
+      brightness = sun.intensity;
+    try {
+      for (const [title, color, light] of [
+        ["День", 0xd7f2ff, 2.8],
+        ["Вечер", 0x1c2841, 0.35],
+      ]) {
+        scene.background.setHex(color);
+        sun.intensity = light;
+        renderer.render(scene, cam);
+        const image = document.createElement("img");
+        image.alt = title;
+        image.style.width = "100%";
+        image.src = canvas.toDataURL();
+        box.append(document.createTextNode(title), image);
+      }
+    } finally {
+      scene.background = old;
+      sun.intensity = brightness;
+      draw();
     }
   };
   $("#back").onclick = back;

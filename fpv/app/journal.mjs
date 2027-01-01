@@ -231,3 +231,57 @@ export function validRecord(r) {
     r.frames.at(-1)[10] === r.splits.length
   );
 }
+
+// Keep names, timestamps, finish flags and telemetry out of the assessment DOM.
+// All drawings share scale and sample count.
+export function blindTracks(records, random = Math.random) {
+  const ordered = records.slice();
+  for (let i = ordered.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [ordered[i], ordered[j]] = [ordered[j], ordered[i]];
+  }
+  const trajectories = ordered.map((r) =>
+    Array.from({ length: 80 }, (_, i) => {
+      const frame = r.frames[Math.round(((r.frames.length - 1) * i) / 79)];
+      return [frame[1], frame[3]];
+    }),
+  );
+  const extent = Math.max(1, ...trajectories.flat(2).map(Math.abs));
+  const paths = trajectories.map((points) =>
+    points
+      .map(([x, z]) =>
+        [50 + (45 * x) / extent, 50 + (45 * z) / extent]
+          .map((n) => n.toFixed(2))
+          .join(","),
+      )
+      .join(" "),
+  );
+  return {
+    paths,
+    choose(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= ordered.length)
+        throw Error("Выберите траекторию");
+      return ordered.map((r, i) => ({
+        name: r.course.name,
+        attempt: records.indexOf(r) + 1,
+        time: r.time,
+        finished: r.win,
+        selected: index === i,
+      }));
+    },
+  };
+}
+
+export function replaceScene(routes, index, track) {
+  if (
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index > routes.length ||
+    (!track && index === routes.length)
+  )
+    throw Error("Проверьте выбранную трассу");
+  const next = routes.slice();
+  if (track) next[index] = track;
+  else next.splice(index, 1);
+  return next;
+}

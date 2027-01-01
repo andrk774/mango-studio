@@ -833,6 +833,18 @@ function simulationBench(p, muted, commit) {
   <textarea id="signalCsv" aria-label="CSV" rows="4"></textarea>
   <div class="wrap">${button("stepSignal", tr("Шаг", "Step"))}${button("breakSignal", tr("До изменения", "Until change"))}${button("runSignal", tr("Прогон", "Run"), "primary")}${button("saveSignal", tr("Запомнить эталон", "Set reference"))}${button("saveVCD", "VCD")}${button("saveCSV", "CSV")}</div>
   <div class="wrap">${button("rewindSignal", "← 20")}</div>
+  <details><summary>Курсор и порог</summary><div class="wrap">
+   <label>Сигнал <select id="searchLine">${options(p.nodes, 0)}</select></label>
+   <label>Выше <input type="number" step="any" value="0" id="signalThreshold" required></label>
+   <button id="firstAbove">Найти первый</button><button id="nextEdge">К изменению</button><button id="prevStep">← 1</button>
+   <button id="measureStart">Начало замера</button>
+   <label>Шина · номера через пробел <input type="text" id="busList" maxlength="60"></label>
+   <label>Прогноз <input type="text" id="prediction" maxlength="20"></label>
+   <label>Фиксировать ось <input type="checkbox" id="lockAxes"></label>
+   <label>Этапы · начало конец подпись (мс)<textarea rows="3" maxlength="2000" id="signalNotes" placeholder="0 500 Запуск"></textarea></label>
+   <button id="clipTrace">Сохранить участок от начала замера до курсора</button>
+   <label>Участок JSON<input type="file" id="loadClip" accept=".json"></label>
+   <pre id="trendLine"></pre><pre id="traceRead"></pre></div></details>
   <div role="status" id="signalStatus"></div>
   <details><summary>${tr("События, покрытие и шина I²C", "Events, coverage and I²C")}</summary>
   <p>${tr("Столбец ms задаёт доставку. Для запаздывания пишите значение@время, например 8@20 в строке 50. Старый пакет пропускается. Шина показывает модель обмена за выбранный шаг.", "ms is arrival time. Enter value@time, e.g. 8@20 at row 50. Older packets are skipped. The bus models transactions for this step.")}</p><pre id="busSignal"></pre></details>
@@ -860,6 +872,7 @@ function simulationBench(p, muted, commit) {
     chart = qs("#oscillo");
   FlowScenarios.ui(p, commit, csv, run);
   csv.value = old?.csv ?? E.stimuli(p);
+  let clipStart = 0;
   let cursor = -1;
   const first = qs("#ruleA"),
     second = qs("#ruleB");
@@ -928,9 +941,15 @@ function simulationBench(p, muted, commit) {
     }
   });
   const savedCsv = csv.value;
+  let anchor = null;
+  const axes = new Map();
   csv.oninput = () => {
     csv.dataset.unsaved = String(csv.value !== savedCsv);
     cursor = -1;
+    anchor = null;
+    clipStart = 0;
+    qs("#trendLine").textContent = "";
+    qs("#traceRead").textContent = "";
     chart.replaceChildren();
     status.textContent = "";
     qs("#busSignal").textContent = "";
@@ -954,6 +973,36 @@ function simulationBench(p, muted, commit) {
     csv.oninput();
     run("runSignal");
   });
+  qs("#loadClip").onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      if (file.size > 150000) throw Error("JSON ≤ 150 KB");
+      const data = JSON.parse(await file.text());
+      if (
+        data.kind !== "mango-signal/1" ||
+        !Number.isInteger(data.index) ||
+        data.index < 0 ||
+        typeof data.sections !== "string" ||
+        data.sections.length > 2000 ||
+        data.circuit !== Graph.programId(p) ||
+        data.muted !== [...muted].sort().join(",")
+      )
+        throw Error("Проверьте схему и отключённые блоки");
+      const trace = E.simulate(p, data.csv, muted);
+      if (!trace.samples[data.index]) throw Error("Шаг");
+      LessonTools.interval(data.sections, 0);
+      csv.value = data.csv;
+      csv.oninput();
+      qs("#signalNotes").value = data.sections;
+      clipStart = data.index;
+      cursor = clipStart - 1;
+      run("stepSignal");
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
   qs("#loadCsv").onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
@@ -988,9 +1037,31 @@ function simulationBench(p, muted, commit) {
           ? E.mismatch(ref, old.ref)
           : 0
         : -1;
-      if (action === "rewindSignal")
+      const previousCursor = cursor;
+      const key = +qs("#searchLine").value;
+      if (action === "measureStart") {
+        cursor = Math.max(cursor, 0);
+        anchor = samples[cursor].t;
+      } else if (action === "firstAbove" || action === "nextEdge") {
+        const threshold = qs("#signalThreshold");
+        if (action === "firstAbove" && !threshold.reportValidity()) return;
+        const found = LessonTools.next(
+          samples,
+          cursor,
+          key,
+          action === "firstAbove" ? threshold.valueAsNumber : undefined,
+        );
+        if (found === null) {
+          status.textContent = "Нет совпадения";
+          return;
+        }
+        cursor = found;
+      } else if (action === "prevStep")
+        cursor = LessonTools.index(samples, cursor, -1);
+      else if (action === "rewindSignal")
         cursor = Math.max(0, (cursor < 0 ? samples.length - 1 : cursor) - 20);
-      else if (action === "stepSignal") cursor = (cursor + 1) % samples.length;
+      else if (action === "stepSignal")
+        cursor = LessonTools.index(samples, cursor, 1);
       else if (action === "breakSignal") {
         const start = cursor < 0 || cursor === samples.length - 1 ? 0 : cursor;
         cursor = samples.findIndex(
@@ -1001,8 +1072,46 @@ function simulationBench(p, muted, commit) {
         if (cursor < 0) cursor = samples.length - 1;
       } else
         cursor = diff >= 0 && diff < samples.length ? diff : samples.length - 1;
+      if (action === "clipTrace") {
+        if (anchor === null || previousCursor < clipStart)
+          throw Error("Выберите начало и конец");
+        cursor = previousCursor;
+        const start = samples.findIndex((s) => s.t === anchor);
+        const data = LessonTools.clip(
+          csv.value,
+          start,
+          cursor,
+          qs("#signalNotes").value,
+        );
+        data.circuit = Graph.programId(p);
+        data.muted = [...muted].sort().join(",");
+        return download("Signal.json", JSON.stringify(data));
+      }
+      cursor = Math.max(cursor, clipStart);
       const sample = samples[cursor],
         end = samples.at(-1).t;
+      const sections = LessonTools.interval(qs("#signalNotes").value, sample.t);
+      qs("#trendLine").textContent =
+        sections +
+        "\n" +
+        LessonTools.describeTrace(samples.slice(clipStart), key);
+      const predicted = qs("#prediction").value.trim();
+      const ids = qs("#busList").value.trim();
+      qs("#traceRead").textContent =
+        "#" +
+        key +
+        " · " +
+        sample.values[key] +
+        (predicted
+          ? " · " +
+            predicted +
+            (Number(predicted) === sample.values[key] ? " ✓" : " ×")
+          : "") +
+        (anchor == null ? "" : " · Δ " + (sample.t - anchor) + " ms") +
+        (ids
+          ? " · 0b" +
+            LessonTools.bus(sample.values, ids.split(/\s+/).map(Number))
+          : "");
       const x = (t) =>
         Math.round(
           110 + (380 * (t - samples[0].t)) / (end - samples[0].t || 1),
@@ -1070,16 +1179,27 @@ function simulationBench(p, muted, commit) {
         p.nodes
           .map((n, i) => {
             const values = samples.map((s) => s.values[n.id]),
-              min = Math.min(...values, 0),
-              max = Math.max(...values, 1),
+              [min, max] =
+                qs("#lockAxes").checked && axes.has(n.id)
+                  ? axes.get(n.id)
+                  : [Math.min(...values, 0), Math.max(...values, 1)],
               y = i * 43 + 31;
+            axes.set(n.id, [min, max]);
+            const gap = (j) =>
+              samples[j].faults.includes(n.id) ||
+              samples[j].stale.includes(n.id);
             const d = values
-              .map(
-                (v, j) =>
-                  (j ? "H" : "M") +
-                  x(samples[j].t) +
-                  (j ? "V" : " ") +
-                  Math.round(y - (24 * (v - min)) / (max - min)),
+              .map((v, j) =>
+                gap(j)
+                  ? ""
+                  : (j && !gap(j - 1) ? "H" : "M") +
+                    x(samples[j].t) +
+                    (j && !gap(j - 1) ? "V" : " ") +
+                    Math.round(
+                      y -
+                        (24 * (Math.max(min, Math.min(max, v)) - min)) /
+                          (max - min),
+                    ),
               )
               .join("");
             return `<text x="2" y="${y}" fill="currentColor">#${n.id} · ${sample.values[n.id]}</text><path fill="none" stroke="${E.color(n)}" stroke-width="2" d="${d}"/>`;
@@ -1116,6 +1236,11 @@ function simulationBench(p, muted, commit) {
   }
   for (const id of [
     "stepSignal",
+    "clipTrace",
+    "prevStep",
+    "firstAbove",
+    "nextEdge",
+    "measureStart",
     "rewindSignal",
     "breakSignal",
     "runSignal",

@@ -1,3 +1,4 @@
+import {protocolTime} from "./sectors.mjs";
 // Shared by the server and the network menu.
 export const formats = {
   race: "Гонка",
@@ -59,7 +60,7 @@ export function splitDelta(p, q) {
   const diff = q.splits[i] - p.splits[i];
   return ` №${i + 1} ${diff > 0 ? "+" : ""}${diff.toFixed(2)} с`;
 }
-export function protocolCSV(players, events) {
+export function protocolCSV(players, events,event=null,ledger=[]) {
   const positions = ranks(players);
   const quote = (s) =>
     '"' +
@@ -68,15 +69,17 @@ export function protocolCSV(players, events) {
       .replaceAll('"', '""') +
     '"';
   return (
-    "\ufeffrank,pilot,time_s,result,splits_s\r\n" +
+    "\ufeffrank,pilot,time_s,result,splits_s,local_penalty_s,local_total_s\r\n" +
     players
       .map((p, i) =>
         [
           positions[i],
           quote(p.name),
-          p.time.toFixed(3),
+          protocolTime(p,event,ledger).clean.toFixed(3),
           quote(p.end),
           quote(p.splits.map((t) => t.toFixed(3)).join(" ")),
+          protocolTime(p,event,ledger).penalty.toFixed(3),
+          protocolTime(p,event,ledger).total.toFixed(3),
         ].join(","),
       )
       .join("\r\n") +

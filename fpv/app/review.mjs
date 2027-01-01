@@ -1,7 +1,16 @@
 import { replayOptions, setupReplay, tiltPreview } from "./optics.mjs";
 import { visual } from "./worlds.mjs";
 import { charts } from "./coaching.mjs";
-import { lapText, compareText } from "./sectors.mjs";
+import {
+  lapText,
+  compareText,
+  markWindow,
+  practice,
+  changesAtGates,
+  exclusions,
+  referee,
+  protocolTime,
+} from "./sectors.mjs";
 import {
   frameIndex,
   stepFrame,
@@ -11,7 +20,7 @@ import {
 import { reportTrace, limited, subtitles } from "./recording.mjs";
 import { Vector3, CatmullRomCurve3 } from "three";
 import { start, clamp, fmt, lessons, sample } from "./course.mjs";
-import { $, all, download, escape, write, panel, close, note } from "./ui.mjs";
+import { $, all, download, escape, read, write, panel, close, note } from "./ui.mjs";
 import { rows } from "./bench.mjs";
 
 export function median(values) {
@@ -243,7 +252,9 @@ export function progressChart() {
 export function timeline(r, t, other) {
   const i = frameIndex(r.frames, t);
   const values = r.data?.[i]?.slice(0, 4);
-  const txt = r.marks?.find((m) => m.at <= t && m.at > t - 1.4);
+  const txt = markWindow(r.marks, t)
+    .map((m) => m.text)
+    .join(" · ");
   const mask = r.limits?.find(([a, b]) => a <= t && t < b)?.[2];
   const bad = r.gaps?.some(([a, b]) => a <= t && t < b);
   const jerk = r.jerks?.some((at) => at <= t && at > t - 0.18);
@@ -256,7 +267,7 @@ export function timeline(r, t, other) {
           ["Курс", "Газ", "Крен", "Тангаж"][i] + " " + Math.round(v * 100),
       )
       .join(" · "),
-    txt?.text,
+    txt,
     mask ? "Насыщение · " + limited(mask) : null,
     bad ? "Пропущены шаги · результат недостоверен" : null,
     jerk ? "Рывок камеры" : null,
@@ -302,6 +313,7 @@ export function replayTools(r, replay, t, records, jump) {
       r.splits.length &&
       JSON.stringify(v.course) === JSON.stringify(r.course),
   );
+  const training = practice(candidates);
   let recording, stream, player;
   const marks = r.marks || [];
   const done = () => {
@@ -313,6 +325,11 @@ export function replayTools(r, replay, t, records, jump) {
     `
     <p>${escape(r.course.name)} · ${fmt(t)} / ${fmt(r.time)}</p>
     <small>По записанным положениям · ${escape(r.engine || "архив до 0.7 · точная версия неизвестна")}</small>
+    <details class="study"><summary>Интервалы и начисления</summary>
+    <div id="skipTime"></div>
+    <div id="judgedTime"></div>
+    <pre id="swaps"></pre><label>Штрафы, с через пробел · пробный расчёт без изменения протокола<input id="judgeSec" maxlength="256"></label>
+    <p id="judgeResult"></p></details>
     ${replayOptions(r)}
     ${r.score ? "<p>" + escape(r.score) + "</p>" : ""}
     ${r.issue ? `<p class="alert">${escape(r.issue)} · ${fmt(r.time)}</p><button data-lesson="${lessonFor(r.issue)}">Отработать · ${lessons[lessonFor(r.issue)][0]}</button>` : ""}
@@ -331,6 +348,8 @@ export function replayTools(r, replay, t, records, jump) {
     <label>Остановки при касании<input id="contactStop" type="checkbox" ${replay.contacts ? "checked" : ""}></label>
     ${candidates.length ? `<label>Синхронно от первых ворот<select id="second"><option value="-1">Без соперника</option>${candidates.map((v, i) => `<option value="${i}" ${v === replay.other ? "selected" : ""}>${fmt(v.time)} · ${escape(v.config.name)}</option>`).join("")}</select></label>` : ""}
     ${r.splits.length ? `<details class="study"><summary>${english ? "Gate telemetry" : "Телеметрия по воротам"}</summary><pre id="gateStats" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>` : ""}
+    ${training ? `<button id="medianRun">Сравнить с ближайшей к медиане · ${training.count}</button>${training.trend ? "<p>Разброс двух пятёрок · " + training.trend.map((s) => s.toFixed(3)).join(" → ") + " с</p>" : ""}` : ""}
+    ${(r.gaps || []).map(([a, b], i) => `<button data-gap-index="${i}">Пропуск · ${fmt(a)} + ${fmt(b - a)}</button>`).join("")}
     <pre id="sectorDelta" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     <pre id="conditions" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
     <label>С начала, с<input type="number" id="fromSec" min="0" step="0.05" value="${t.toFixed(2)}"></label>
@@ -349,6 +368,56 @@ export function replayTools(r, replay, t, records, jump) {
     done,
   );
   $("#reviewBack").onclick = done;
+  $("#swaps").textContent =
+    "Смена лидерства относительно других повторов по воротам · " +
+    changesAtGates(r, candidates).join(" / ");
+  const intervals = exclusions(r);
+  if (!intervals.length) $("#skipTime").textContent = "Нет исключений";
+  for (const row of intervals) {
+    const b = document.createElement("button");
+    b.textContent =
+      fmt(row.a) + " · +" + (row.b - row.a).toFixed(3) + " s · " + row.kind;
+    b.onclick = () => {
+      close();
+      jump(row.a);
+    };
+    $("#skipTime").append(b);
+  }
+  if(r.event&&r.id&&r.phase){
+    const ledger=read("reviews07",[]);
+    for(const pilot of r.group||[r]){
+      const timing=protocolTime(pilot,r.event,ledger);
+      const row=document.createElement("p");
+      row.textContent="Локальный протокол · "+pilot.name+" · "+timing.clean.toFixed(3)+" + "+timing.penalty.toFixed(3)+" = "+timing.total.toFixed(3)+" с";
+      $("#judgedTime").append(row);
+    }
+  }
+  const judge = () => {
+    try {
+      const raw = $("#judgeSec").value.trim();
+      const bill = referee(r.time, raw ? raw.split(/\s+/).map(Number) : []);
+      $("#judgeResult").textContent =
+        [bill.clean, bill.penalty, bill.total]
+          .map((n) => n.toFixed(3))
+          .join(" · ") + " s (запись, штрафы, итог)";
+    } catch (error) {
+      $("#judgeResult").textContent = error.message;
+    }
+  };
+  $("#judgeSec").oninput = judge;
+  judge();
+  if (training)
+    $("#medianRun").onclick = () => {
+      const selector = $("#second");
+      selector.value = String(candidates.indexOf(training.chosen));
+      selector.dispatchEvent(new Event("change"));
+    };
+  (r.gaps || []).forEach(([a], i) => {
+    document.querySelector('[data-gap-index="' + i + '"]').onclick = () => {
+      close();
+      jump(a);
+    };
+  });
   const currentSample = () => {
     const j = frameIndex(r.frames, t);
     tiltPreview($("#tilts"), r, r.frames[j], +$("#testTilt").value, visual.fov);

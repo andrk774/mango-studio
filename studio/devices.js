@@ -206,7 +206,7 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
     <p id="mutedWarning">${muted.size ? "⚠ " + tr("Отключены только в симуляции. При сборке включатся", "Muted in simulation only. Enabled in build") + " · #" + [...muted].join(", #") : ""}</p>
     ${FlowUSB.buttons(!!b.fqbn && localService())}
     ${button("settingsCopy", tr("До обновления", "Before update"))}
-    ${button("compareCode", tr("Изменения C++", "C++ diff"))}<div id="sourceIssues"></div><pre role="status" id="log">Web Serial · Chromium Desktop</pre></div>`;
+    ${button("compareCode", tr("Изменения C++", "C++ diff"))}<div id="failedVersion"></div><div id="sourceIssues"></div><pre role="status" id="log">Web Serial · Chromium Desktop</pre></div>`;
   FlashBench.ui(qs(".wiring", el));
   const bootStatus = qs("#bootStatus");
   const noBoot = tr("Запуск не подтверждён", "Boot unconfirmed");
@@ -263,6 +263,40 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
     );
   });
   const issue = qs("#sourceIssues");
+  function showLastFailure() {
+    const snapshot = LessonTools.failure();
+    if (!snapshot) return;
+    const name =
+      tr("Снимок ошибки", "Build failure") +
+      " · " +
+      new Date(snapshot.at).toLocaleTimeString();
+    qs("#failedVersion").innerHTML = button("inspectFailure", esc(name));
+    bind("#inspectFailure", () => {
+      const code = snapshot.source
+        .split("\n")
+        .map((line, i) => {
+          const text = esc(i + 1 + " · " + line);
+          return snapshot.lines.includes(i + 1)
+            ? "<mark>" + text + "</mark>"
+            : text;
+        })
+        .join("\n");
+      popup(
+        esc(name),
+        "<details open><summary>Flow.ino · " +
+          snapshot.lines.join(", ") +
+          "</summary><pre>" +
+          code +
+          "</pre></details><details open><summary>" +
+          tr("Схема", "Circuit") +
+          "</summary><pre>" +
+          esc(snapshot.wiring) +
+          "</pre></details>",
+      );
+      qs("#modal mark")?.scrollIntoView({ block: "center" });
+    });
+  }
+  showLastFailure();
   function diagnostics(msg) {
     const rows = [
       ...new Set(
@@ -299,6 +333,7 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
     if (muted.size && !confirm(qs("#mutedWarning").textContent)) return;
     btn.disabled = true;
     built.innerHTML = "";
+    const snapshot = LessonTools.capture(p, linesOfCode.join("\n"));
     const symbols = qs("#buildSymbols")?.checked;
     issue.replaceChildren();
     report(tr("Сборка…", "Compiling…"));
@@ -382,7 +417,11 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
       });
     } catch (e) {
       report(diagnosis(e.message));
-      if (btn.isConnected) diagnostics(e.message);
+      LessonTools.failure(snapshot, e.message);
+      if (btn.isConnected) {
+        showLastFailure();
+        diagnostics(e.message);
+      }
     } finally {
       btn.disabled = false;
     }

@@ -39,7 +39,14 @@ const Electronics = (() => {
       !ground && !isolated ? "GND ↔ GND" : "",
     ].filter(Boolean);
   }
-  function graph(series, warning = false, pointLabels = [], markers = []) {
+  function graph(
+    series,
+    warning = false,
+    pointLabels = [],
+    markers = [],
+    positions,
+    bands = [],
+  ) {
     const all = series.flat(),
       lo = Math.min(0, ...all),
       hi = Math.max(0, ...all);
@@ -50,7 +57,8 @@ const Electronics = (() => {
     <rect width="464" height="158" rx="10" fill="#112d39"/>
     ${range(5, (i) => `<path stroke="#38545d" d="M58 ${17 + i * 27.5}h384"/>`).join("")}
     <text x="5" y="20">${fmt(hi)}</text><text x="5" y="131">${fmt(lo)}</text>
-    ${series.map((row, j) => `<polyline fill="none" stroke="${colors[j]}" stroke-width="2" points="${row.map((v, i) => x(i, row.length) + "," + y(v)).join(" ")}"/>`).join("")}
+    ${bands.map(([start, stop]) => `<rect x="${58 + 384 * start}" y="16" width="${384 * (stop - start)}" height="112" fill="#ff6448" fill-opacity=".2"/>`).join("")}
+    ${series.map((row, j) => `<polyline fill="none" stroke="${colors[j]}" stroke-width="2" points="${row.map((v, i) => (positions ? 58 + 384 * positions[i] : x(i, row.length)) + "," + y(v)).join(" ")}"/>`).join("")}
     ${markers.map((t) => `<path stroke="#ffc35e" stroke-dasharray="4 3" d="M${58 + t * 384} 15v115"/>`).join("")}
     ${pointLabels.map((s, i) => `<text x="${x(i, pointLabels.length)}" y="146" text-anchor="middle">${esc(s)}</text>`).join("")}</svg>`;
   }
@@ -107,22 +115,32 @@ const Electronics = (() => {
             : [],
         );
       }
+
       case "amp": {
         check(c < d, "min < max");
-        const ideal = sine(a * b),
-          out = ideal.map((v) => Math.min(d, Math.max(c, v)));
+        const round = (x) => +x.toPrecision(14);
+        const ideal = sine(a * b, e ?? 0).map(round);
+        const out = ideal.map((v) => Math.min(round(d), Math.max(round(c), v)));
+        const clipped = out.filter((v, k) => v !== ideal[k]).length;
+        const gain =
+          a === 0
+            ? null
+            : (Math.max(...out) - Math.min(...out)) / (2 * Math.abs(a));
         return result(
           "Vout · " +
             fmt(Math.min(...out)) +
             " … " +
             fmt(Math.max(...out)) +
             " V · " +
-            out.filter((x, j) => x !== ideal[j]).length +
+            clipped +
             " / " +
             out.length +
-            " clip",
+            " clip\n|K| = " +
+            (gain == null ? "—" : fmt(gain)) +
+            " · " +
+            (gain > 0 ? fmt(20 * Math.log10(gain)) + " dB" : "—"),
           [ideal, out],
-          out.some((x, j) => x !== ideal[j]),
+          clipped > 0,
         );
       }
       case "bridge":
@@ -194,18 +212,80 @@ const Electronics = (() => {
           [],
           d < (a * (b + c)) / 1000,
         );
+
       case "start": {
-        const end = Math.max(b + c, e + f);
-        const sum = (t) =>
-          +(t >= c && t < c + b) * a + +(t >= f && t < f + e) * d;
-        const times = [0, c, c + b, f, e + f, end].sort((x, y) => x - y);
-        const peak = Math.max(...times.map(sum));
-        return result(
-          "Imax = " + fmt(peak) + " mA · " + fmt(end) + " ms",
-          [range(301, (n) => sum((n * end) / 300))],
-          peak > g,
-          ["0", fmt(end) + " ms"],
+        // A step needs both limits at the same x. Round relative to the
+        // requested instant to discard the residual of e.g. 0.1 + 0.2.
+        const snap = (x) => +x.toPrecision(15);
+        const left = snap(c + b),
+          right = snap(e + f),
+          end = Math.max(left, right);
+        check(b > 0 && e > 0 && left > c && right > f, "Δt > 0");
+        const times = [...new Set([0, snap(c), left, snap(f), right])].sort(
+          (u, v) => u - v,
         );
+        const channels = (t) => [
+          t >= snap(c) && t < left ? a : 0,
+          t >= snap(f) && t < right ? d : 0,
+        ];
+        const series = [[], [], []],
+          positions = [],
+          over = [];
+        const point = (t, [A, B]) => {
+          positions.push(t / end);
+          series[0].push(snap(A + B));
+          series[1].push(A);
+          series[2].push(B);
+        };
+        let last = [0, 0];
+        times.forEach((t, n) => {
+          point(t, last);
+          last = channels(t);
+          point(t, last);
+          if (snap(total(last)) > g) {
+            if (over.at(-1)?.[1] === t) over.at(-1)[1] = times[n + 1];
+            else over.push([t, times[n + 1]]);
+          }
+        });
+        const peak = Math.max(...series[0]),
+          cursor = h ?? 0,
+          [A, B] = channels(snap(cursor));
+        const bad = [a > g ? "A" : "", d > g ? "B" : ""].filter(Boolean);
+        const duration = over.map(([x, y]) => y - x);
+        const delay = bad.length
+          ? "⚠ " + bad.join(", ") + " > max"
+          : "B ≥ A₀ + " + fmt(snap(a + d) > g ? b : 0) + " ms";
+        return {
+          ...result(
+            "Imax = " +
+              fmt(peak) +
+              " mA · " +
+              fmt(end) +
+              " ms\n" +
+              "t = " +
+              fmt(cursor) +
+              " ms · A " +
+              fmt(A) +
+              " + B " +
+              fmt(B) +
+              " = " +
+              fmt(A + B) +
+              " mA\n" +
+              "> max · " +
+              (duration.map(fmt).join(" + ") || "0") +
+              " = " +
+              fmt(total(duration)) +
+              " ms · " +
+              delay,
+            series,
+            peak > g,
+            ["0", fmt(end) + " ms"],
+            cursor <= end ? [cursor / end] : [],
+          ),
+          positions,
+          over,
+          highlights: over.map(([x, y]) => [x / end, y / end]),
+        };
       }
       case "heat": {
         check(a >= b, "Vin ≥ Vout");
@@ -382,10 +462,11 @@ const Electronics = (() => {
       amp: [
         "Насыщение усилителя",
         "Amplifier clipping",
-        ["Vin peak", 1, pos],
+        ["Vin peak", 1],
         ["×", 4, pos],
         ["V min", -3, -100],
         ["V max", 3, -100],
+        ["U₀ V", 0, -100],
       ],
       bridge: [
         "Измерительный мост",
@@ -453,6 +534,7 @@ const Electronics = (() => {
           [k + " t₀ ms", 0],
         ]),
         ["max mA", 300],
+        ["t ms", 0],
       ],
       heat: [
         "Линейный стабилизатор",
@@ -541,7 +623,7 @@ const Electronics = (() => {
     <p>${tr("Идеальные модели. Все паспортные значения замените своими. Для отключения R2 или R3 задайте ноль.", "Ideal models. Replace all example ratings with datasheet values. Set R2 or R3 to zero to disconnect.")}</p>
     <select id="eeTopic" aria-label="Lab">${Array.from(groups, ([name, keys]) => `<optgroup label="${esc(name)}">${keys.map((k) => `<option value="${k}">${esc(tr(cases[k][0], cases[k][1]))}</option>`).join("")}</optgroup>`).join("")}</select>
     <div class="wrap" id="eeFields"></div>
-    <div id="eeCap" hidden>
+    <label hidden id="eeWave">WAV · PCM 16-bit ≤ 8 MB <input type="file" accept=".wav" id="eeFile"></label><div id="eeCap" hidden>
       <label>${tr("Единица ёмкости", "Capacitance unit")} <select id="eeUnit">
         <option value="1">${tr("мкФ", "µF")}</option><option value="1000">${tr("мФ", "mF")}</option><option value="0.001">${tr("нФ", "nF")}</option>
       </select></label>
@@ -576,6 +658,30 @@ const Electronics = (() => {
       undo.hidden = true;
       draw();
     };
+    let recording,
+      generation = 0;
+    const file = qs("#eeFile");
+    file.onchange = async () => {
+      const ticket = ++generation,
+        source = file.files[0];
+      recording = null;
+      if (!source) {
+        draw();
+        return;
+      }
+      try {
+        check(source.size <= 8000000, "WAV ≤ 8 MB");
+        const buffer = await source.arrayBuffer();
+        if (ticket !== generation) return;
+        recording = TimeBench.wav(buffer);
+        draw();
+      } catch (error) {
+        if (ticket !== generation) return;
+        out.textContent = error.message;
+        plot.replaceChildren();
+        file.value = "";
+      }
+    };
     function draw() {
       const key = picker.value,
         defs = cases[key].slice(2);
@@ -589,15 +695,51 @@ const Electronics = (() => {
           return el.valueAsNumber;
         });
         if (!cap.hidden) args[1] *= last;
-        const { text, series, warn, labels, markers, bands, swatches } = extra[
-          key
-        ]
-          ? extra[key].run(...args)
+        const {
+          text,
+          series,
+          warn,
+          labels,
+          markers,
+          bands,
+          swatches,
+          positions,
+          highlights,
+          dial,
+          ticks,
+          table,
+          radius,
+        } = extra[key]
+          ? extra[key].run(...args, ...(key === "waveMeter" ? [recording] : []))
           : model(key, args, secret);
         out.textContent = text;
+        plot.dataset.key = key;
         plot.innerHTML = series.length
-          ? graph(series, warn, labels, markers)
+          ? graph(series, warn, labels, markers, positions, highlights)
           : "";
+        if (Number.isFinite(dial)) {
+          const direction = ((dial - 90) * Math.PI) / 180;
+          plot.insertAdjacentHTML(
+            "beforeend",
+            `<svg width="94" viewBox="0 0 100 100" role="img" aria-label="${fmt(dial)}°"><circle cx="50" cy="50" r="46" fill="#112d39"/>${range(ticks || 0, (k) => `<path stroke="white" d="M50 4v4" transform="rotate(${(k * 360) / ticks} 50 50)"/>`).join("")}<path stroke="#64ebc7" stroke-width="5" d="M50 50L${50 + 41 * Math.cos(direction)} ${50 + 41 * Math.sin(direction)}"/></svg>`,
+          );
+        }
+        if (ticks && Number.isFinite(dial)) {
+          const svg = LessonTools.tracks(table, dial, ticks, radius);
+          const face = document.createElement("div");
+          face.innerHTML = svg;
+          face.firstElementChild.style.cssText =
+            "max-width:100%;max-height:210px;height:auto";
+          const save = document.createElement("button");
+          save.textContent =
+            "SVG · " +
+            (radius ?? 35) * 2 +
+            " mm · " +
+            ticks +
+            (table ? " · " + table[Math.floor(dial / 45) % 8] : "");
+          save.onclick = () => download("Dial.svg", svg);
+          plot.append(face, save);
+        }
         if (swatches) {
           const colors = document.createElement("div");
           colors.style.display = "grid";
@@ -617,10 +759,15 @@ const Electronics = (() => {
         }
       } catch (e) {
         out.textContent = e.message;
-        plot.replaceChildren();
+        if (key !== "rotation" || plot.dataset.key !== key)
+          plot.replaceChildren();
       }
     }
     function load() {
+      generation++;
+      file.value = "";
+      recording = null;
+      qs("#eeWave").hidden = picker.value !== "waveMeter";
       cap.hidden = !(picker.value === "filter" || picker.value === "rc");
       unit.value = "1";
       last = previous = 1;
@@ -635,6 +782,7 @@ const Electronics = (() => {
         .join("");
       draw();
     }
+    NetworkTrace.mount(place);
     picker.onchange = load;
     fields.oninput = draw;
     load();

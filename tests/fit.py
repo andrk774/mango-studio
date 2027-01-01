@@ -34,6 +34,18 @@ with sync_playwright() as pw:
         with p.expect_download() as d:
             p.click("#fitPart")
         assert d.value.path().stat().st_size > 100
+    p.click("#fabTools summary")
+    q("#fabMark").fill("07")
+    q("#fabMirror").check()
+    q("#fabDepth").fill("78.1")
+    q("[data-scale]").first.fill("102")
+    expect(q("#fabInfo")).to_contain_text("122.40")
+    with p.expect_download(timeout=5000) as d:
+        p.click("#fabTray")
+    assert d.value.path().stat().st_size > 100
+    with p.expect_download() as d:
+        p.click("#fabPages")
+    assert "h100" in d.value.path().read_text()
     assert not errors,errors
     browser.close()
     print("Enclosure fit, feet, rail and interchangeable inserts OK")

@@ -1707,6 +1707,19 @@ dialog canvas {
   max-height: 390px;
 }
 
+.eng :is(pre, label, output, [role=status]), #lampHint, .info pre {
+  max-width:100%;
+  min-width:0;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.eng :is(select,input,button,svg), .info textarea {max-width:100%;min-width:0}
+#world #wires path[data-wire] { stroke-width: 3.6; }
+#world #wires text { fill:var(--ink); paint-order:stroke; stroke:var(--card); stroke-width:2.5; }
+#world .brick.mutedNode { opacity:.86; border-style:dashed; }
+#world .brick small { color:var(--ink); }
+#traceRead, #trendLine { white-space: pre-wrap; max-width: 100%; overflow-wrap: anywhere; }
+
 .experiment {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -7180,7 +7193,7 @@ const Graph = (() => {
       "MANGO FLOW 2 " + p.board + " " + revision.toString(16).padStart(8, "0")
     );
   }
-  function compile(p, sourceMap) {
+  function compile(p, sourceMap, usage) {
     const { order, links } = validate(p);
     const physical = new Set([
       "ds",
@@ -7223,8 +7236,22 @@ const Graph = (() => {
       globals = [],
       setup = ["Serial.begin(115200);"],
       loop = [];
+    if (usage) {
+      usage.clear();
+      usage.set(
+        "Arduino.h",
+        p.nodes.map((n) => n.id),
+      );
+    }
+    const requireHeader = (header, id) => {
+      includes.add(header);
+      if (usage) {
+        if (!usage.has(header)) usage.set(header, []);
+        usage.get(header).push(id);
+      }
+    };
     if (p.nodes.some((n) => n.type in bus)) {
-      includes.add("Wire.h");
+      for (const n of p.nodes) if (n.type in bus) requireHeader("Wire.h", n.id);
       setup.push(p.board === "s3" ? "Wire.begin(16,17);" : "Wire.begin();");
     }
     const mcpOut = p.nodes.filter((n) => n.type === "expOut");
@@ -7409,8 +7436,8 @@ const Graph = (() => {
           `{ bool level=digitalRead(${pin}); ${y}=(!${s}A && level) ? (digitalRead(${pins[1]}) ? 1 : -1) : 0; ${s}A=level; }`,
         );
       } else if (t === "ds") {
-        includes.add("OneWire.h");
-        includes.add("DallasTemperature.h");
+        requireHeader("OneWire.h", n.id);
+        requireHeader("DallasTemperature.h", n.id);
         g(
           `OneWire ${s}Wire(${pin}); DallasTemperature ${s}(&${s}Wire); uint32_t ${s}T;`,
         );
@@ -7483,7 +7510,7 @@ const Graph = (() => {
         emit(s + "Prev=!!" + a + ";");
       } else if (t === "dht" || t === "humidity" || t === "pressure") {
         const bmp = t === "pressure";
-        includes.add(bmp ? "Adafruit_BME280.h" : "DHT.h");
+        requireHeader(bmp ? "Adafruit_BME280.h" : "DHT.h", n.id);
         g(
           (bmp ? "Adafruit_BME280 " + s : "DHT " + s + "(" + pin + ",DHT22)") +
             "; uint32_t " +
@@ -7504,7 +7531,7 @@ const Graph = (() => {
           `if(now-${s}T>=2200){${s}T=now;float f=${s}.${sample};if(isfinite(f)){${y}=${t === "dht" ? "(long)f" : "max(0L,(long)f)"};${sampled}}}`,
         );
       } else if (t === "touch") {
-        includes.add("Adafruit_FT6206.h");
+        requireHeader("Adafruit_FT6206.h", n.id);
         g("Adafruit_FT6206 " + s + ";");
         add("if(!" + s + ".begin()) while(true) delay(1000);");
         emit(y + " = " + s + ".touched();");
@@ -7524,7 +7551,7 @@ const Graph = (() => {
           add("ledcAttach(" + pin + ",50,14);");
           emit(`ledcWrite(${pin}, map(${a}?${k}:0,0,180,819,1638));`);
         } else {
-          includes.add("Servo.h");
+          requireHeader("Servo.h", n.id);
           g("Servo " + s + ";");
           add(s + ".attach(" + pin + ",1000,2000);");
           emit(s + ".write(" + a + "?" + k + ":0);");
@@ -7545,7 +7572,7 @@ const Graph = (() => {
         );
         emit(`  } }`);
       } else if (t === "pixels") {
-        includes.add("Adafruit_NeoPixel.h");
+        requireHeader("Adafruit_NeoPixel.h", n.id);
         g(
           `Adafruit_NeoPixel ${s}(${k},${pin},NEO_GRB+NEO_KHZ800); long ${s}Last=-1;`,
         );
@@ -7555,8 +7582,8 @@ const Graph = (() => {
         );
       } else if (t === "oled" || t === "tft") {
         const oled = t === "oled";
-        includes.add(oled ? "Adafruit_SSD1306.h" : "Adafruit_ST7789.h");
-        includes.add("Adafruit_GFX.h");
+        requireHeader(oled ? "Adafruit_SSD1306.h" : "Adafruit_ST7789.h", n.id);
+        requireHeader("Adafruit_GFX.h", n.id);
         g(
           (oled
             ? "Adafruit_SSD1306 " + s + "(128,64,&Wire,-1)"
@@ -7714,7 +7741,508 @@ function checkAssistantText(text) {
 }
 if (typeof module !== "undefined") module.exports = checkAssistantText;
 </script>
-<script>const wasm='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';"use strict";
+<script>const wasm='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';const LessonTools = (() => {
+  function next(samples, current, key, threshold) {
+    const n = samples.findIndex((s, i) =>
+      threshold === undefined
+        ? i > current &&
+          (current < 0 || s.values[key] !== samples[current].values[key])
+        : s.values[key] > threshold,
+    );
+    return n < 0 ? null : n;
+  }
+  function index(samples, cursor, step) {
+    return Math.min(samples.length - 1, Math.max(0, cursor + step));
+  }
+  function bus(values, ids) {
+    if (
+      ids.length > 24 ||
+      new Set(ids).size !== ids.length ||
+      ids.some((id) => !Object.hasOwn(values, id))
+    )
+      return "—";
+    return ids.map((id) => +!!values[id]).join("");
+  }
+  function notes(code, sourceMap, id, only) {
+    let stage = "Настройки и начальные значения";
+    return code.split("\n").flatMap((row, i) => {
+      if (row.startsWith("void setup")) stage = "Выполняется один раз";
+      if (row.startsWith("void loop")) stage = "Повторяется в цикле";
+      const matches =
+        sourceMap[i] === id || new RegExp("\\bv" + id + "\\b").test(row);
+      if (!row.trim() || (only && !matches)) return [];
+      const type = /^\s*(?:constexpr |long |uint32_t )/.test(row)
+        ? "объявление"
+        : new RegExp("\\bv" + id + "\\s*=(?!=)").test(row)
+          ? "запись"
+          : "чтение";
+      return [{ number: i + 1, row, stage, mark: matches ? type : "" }];
+    });
+  }
+  function changes(old, edited) {
+    const rows = old.split("\n");
+    return edited
+      .split("\n")
+      .flatMap((row, i) => (rows[i] !== row ? [rows[i] + " → " + row] : []))
+      .join("\n");
+  }
+  function speech(s) {
+    return s.replace(
+      /(^|[^a-zа-яё])(мВ|МВ|mV|MV)(?=$|[^a-zа-яё])/giu,
+      (all, start, unit) =>
+        start +
+        ({
+          мВ: "милливольт",
+          МВ: "мегавольт",
+          mV: "millivolts",
+          MV: "megavolts",
+        }[unit] || unit),
+    );
+  }
+  const parts = (s) =>
+    Array.from(
+      new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s),
+      (a) => a.segment,
+    );
+  function story(source) {
+    const scenes = JSON.parse(source);
+    if (!Array.isArray(scenes) || !scenes.length || scenes.length > 100)
+      throw Error("1…100 сцен");
+    const id = (s) => typeof s === "string" && /^[\p{L}0-9_-]{1,50}$/u.test(s);
+    const map = new Map();
+    for (const scene of scenes) {
+      if (
+        !id(scene?.id) ||
+        map.has(scene.id) ||
+        typeof scene.text !== "string" ||
+        scene.text.length > 1000 ||
+        typeof scene.actor !== "string" ||
+        !Array.isArray(scene.choices) ||
+        scene.choices.length > 8 ||
+        (scene.item && !id(scene.item))
+      )
+        throw Error("Проверьте сцену, текст и идентификатор");
+      map.set(scene.id, scene);
+    }
+    for (const scene of scenes) {
+      if (scene.auto && (!map.has(scene.auto) || scene.choices.length))
+        throw Error("Автопереход или выбор");
+      for (const c of scene.choices)
+        if (
+          !map.has(c?.to) ||
+          typeof c?.label !== "string" ||
+          !c.label ||
+          (c.needs && !id(c.needs))
+        )
+          throw Error("Проверьте вариант ответа");
+      let node = scene;
+      const seen = new Set();
+      while (node.auto) {
+        if (seen.has(node.id))
+          throw Error("Цикл · добавьте точку остановки в " + node.id);
+        seen.add(node.id);
+        node = map.get(node.auto);
+      }
+    }
+    const start = map.has("start") ? "start" : scenes[0].id;
+    const queue = new Set([start]);
+    for (const key of queue) {
+      const s = map.get(key);
+      if (s.auto) queue.add(s.auto);
+      s.choices.forEach((c) => queue.add(c.to));
+    }
+    const unreachable = scenes
+      .filter((s) => !queue.has(s.id) && !s.auto && !s.choices.length)
+      .map((s) => s.id);
+    const items = new Set(),
+      history = [];
+    function go(key) {
+      let node = map.get(key);
+      while (node) {
+        if (node.item) items.add(node.item);
+        history.push(node.actor + " · " + node.text);
+        if (!node.auto) break;
+        node = map.get(node.auto);
+      }
+      if (history.length > 200) history.splice(0, history.length - 200);
+      return {
+        ...node,
+        options: node.choices.filter((c) => !c.needs || items.has(c.needs)),
+      };
+    }
+    return { map, history, go, start, unreachable };
+  }
+  function editor(container) {
+    const area = document.createElement("details");
+    area.className = "info";
+    area.innerHTML =
+      '<summary>Редактор диалогов</summary><p>У сцены есть id, говорящий actor, реплика text и варианты choices. Для автоперехода укажите auto, для предмета item, для условия needs.</p><textarea maxlength="32000" rows="7" aria-label="JSON"></textarea><div class="wrap"><button id="dialogRun">С начала</button><button id="dialogExport">JSON</button><label>Сразу <input type="checkbox"></label><label>Ширина <input type="range" min="12" max="50" value="30"></label></div><output role="status"></output><p class="speaker"></p><div class="wrap" id="dialogChoices"></div><details><summary>История</summary><pre></pre></details>';
+    container.append(area);
+    const get = (q) => area.querySelector(q);
+    const source = get("textarea"),
+      error = get("output"),
+      text = get(".speaker"),
+      fast = get("[type=checkbox]"),
+      buttons = get("#dialogChoices");
+    source.value = JSON.stringify(
+      [
+        {
+          id: "start",
+          actor: "Лина",
+          text: "Станция впереди. Какой путь выберем?",
+          choices: [
+            { label: "В порт", to: "port" },
+            { label: "За картой", to: "map" },
+            { label: "В горы", to: "ridge", needs: "карта" },
+          ],
+        },
+        {
+          id: "map",
+          actor: "Ты",
+          text: "Карта найдена",
+          item: "карта",
+          choices: [{ label: "Вернуться", to: "start" }],
+        },
+        {
+          id: "port",
+          actor: "Лина",
+          text: "На пристани уже ждут",
+          choices: [],
+        },
+        {
+          id: "ridge",
+          actor: "Лина",
+          text: "Тропа на карте привела на вершину",
+          choices: [],
+        },
+      ],
+      null,
+      2,
+    );
+    let timer, line;
+    get("[type=range]").oninput = (e) =>
+      (text.style.maxWidth = e.target.value + "ch");
+    text.style.cssText = "max-width:30ch;overflow-wrap:anywhere";
+    function finish() {
+      clearInterval(timer);
+      text.textContent = line || "";
+    }
+    fast.onchange = () => {
+      if (fast.checked) finish();
+    };
+    function show(game, id) {
+      clearInterval(timer);
+      const scene = game.go(id);
+      get("pre").textContent = game.history.join("\n");
+      line = game.history.at(-1);
+      buttons.replaceChildren();
+      const choice = (label, click) => {
+        const b = document.createElement("button");
+        b.textContent = label;
+        b.onclick = click;
+        buttons.append(b);
+      };
+      if (fast.checked) finish();
+      else {
+        text.textContent = "";
+        const segments = parts(line);
+        let i = 0;
+        timer = setInterval(() => {
+          if (!area.isConnected || i >= segments.length) return finish();
+          text.textContent += segments[i++];
+        }, 35);
+        choice("Раскрыть текст", finish);
+      }
+      scene.options.forEach((c) => choice(c.label, () => show(game, c.to)));
+    }
+    const parse = () => {
+      try {
+        const game = story(source.value);
+        error.textContent = game.unreachable.length
+          ? "Недостижимые концовки · " + game.unreachable.join(", ")
+          : "✓";
+        return game;
+      } catch (e) {
+        error.textContent = e.message;
+      }
+    };
+    get("#dialogRun").onclick = () => {
+      const game = parse();
+      if (game) show(game, game.start);
+    };
+    get("#dialogExport").onclick = () => {
+      if (parse()) download("Dialog.json", source.value);
+    };
+  }
+  // One snapshot per tab. Keep source and wiring offline, never persist compiler logs.
+  let lastFailure;
+  function capture(p, source) {
+    const { nodes, edges, board } = p;
+    return Object.freeze({
+      at: Date.now(),
+      source,
+      wiring: JSON.stringify({ board, nodes, edges }, null, 2),
+    });
+  }
+  function failure(snapshot, message) {
+    if (snapshot && /Flow\.ino:\d+:/.test(message)) {
+      const lines = [
+        ...new Set(
+          Array.from(message.matchAll(/Flow\.ino:(\d+):/g), (m) =>
+            Number(m[1]),
+          ),
+        ),
+      ];
+      lastFailure = Object.freeze({ ...snapshot, lines: Object.freeze(lines) });
+    }
+    return lastFailure;
+  }
+  function explanation(graph, p) {
+    const usage = new Map();
+    graph.compile(p, [], usage);
+    const lines = graph.validate(p).order.map((n) => {
+      const desc = graph.def[n.type][2];
+      const sources = p.edges
+        .filter((e) => e[1] === n.id)
+        .sort((a, b) => a[2] - b[2])
+        .map((e) => "#" + e[0]);
+      const target = "#" + n.id + " · " + desc + " · ";
+      const x = sources[0];
+      const conditions = {
+        threshold: x + " не меньше " + n.value,
+        stateIs: x + " равен " + n.value,
+        not: x + " выключен",
+        both: "все входы включены",
+        either: "хотя бы один вход включён",
+        led: x + " включён",
+      };
+      if (conditions[n.type])
+        return (
+          target + "Если " + conditions[n.type] + ", включить, иначе выключить."
+        );
+      if (n.type === "reserve")
+        return (
+          target +
+          "Если возраст " +
+          x +
+          " меньше " +
+          n.value +
+          " мс, взять " +
+          x +
+          ", иначе взять " +
+          sources[1] +
+          "."
+        );
+      if (n.type === "timer")
+        return (
+          target + "Менять сигнал на противоположный каждые " + n.value + " мс."
+        );
+      return (
+        target +
+        (sources.length ? "Входы " + sources.join(", ") : "Получить сигнал") +
+        (graph.def[n.type][4]
+          ? " · " + n.value + " " + graph.def[n.type][4]
+          : "")
+      );
+    });
+    return { lines, usage };
+  }
+  function glossary(nodes) {
+    const terms = new Map();
+    for (const n of nodes) {
+      if (n.pins.length) terms.set("GPIO", "программируемый контакт");
+      if (["analog", "ads"].includes(n.type))
+        terms.set("ADC", "преобразование напряжения в число");
+      if (["pwm", "ramp"].includes(n.type))
+        terms.set("PWM", "изменение средней мощности длительностью импульса");
+      if (
+        [
+          "touch",
+          "expander",
+          "expOut",
+          "oled",
+          "hour",
+          "pressure",
+          "ads",
+          "lux",
+        ].includes(n.type)
+      )
+        terms.set("I²C", "шина данных и тактирования");
+      if (n.type === "hour") terms.set("RTC", "часы реального времени");
+      if (n.type === "led") terms.set("LED", "светодиод");
+      if (n.type === "debug") terms.set("USB", "последовательная шина");
+    }
+    return [...terms].map(([k, v]) => k + " · " + v).join("\n");
+  }
+  function describeTrace(samples, id) {
+    const desc = [];
+    let prev = null,
+      sign = 0;
+    for (const sample of samples) {
+      if (sample.faults.includes(id) || sample.stale.includes(id)) {
+        if (prev !== null) desc.push("пропуск");
+        prev = null;
+        sign = 0;
+        continue;
+      }
+      const value = sample.values[id];
+      if (prev === null) desc.push(value);
+      else if (value !== prev) {
+        const direction = Math.sign(value - prev);
+        const mark =
+          (direction > 0 ? "рост до " : "спад до ") +
+          value +
+          " · " +
+          sample.t +
+          " ms";
+        if (direction !== sign) desc.push(mark);
+        else desc[desc.length - 1] = mark;
+        sign = direction;
+      }
+      prev = value;
+    }
+    return desc.join(" → ");
+  }
+  function interval(text, t) {
+    const sections = text
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const m = line.match(/^(\d+)\s+(\d+)\s+(.{1,100})$/);
+        if (!m || +m[1] >= +m[2])
+          throw Error("Подпись · начало конец описание");
+        return { start: +m[1], end: +m[2], name: m[3] };
+      });
+    return sections
+      .filter((s) => s.start <= t && t < s.end)
+      .map((s) => s.name)
+      .join(" · ");
+  }
+  function clip(csv, index, until, sections) {
+    const [header, ...points] = csv
+      .trim()
+      .split(/\r?\n/)
+      .filter((s) => s.trim());
+    if (index < 0 || until < index || until >= points.length)
+      throw Error("Выберите границы");
+    return {
+      kind: "mango-signal/1",
+      csv: [header, ...points.slice(0, until + 1)].join("\n"),
+      index,
+      sections,
+    };
+  }
+  function tracks(table, dial, ticks, radius) {
+    const r = radius ?? 35;
+    if (
+      !Number.isFinite(r) ||
+      r <= 0 ||
+      !Number.isSafeInteger(ticks) ||
+      ticks < 1 ||
+      ticks > 512
+    )
+      throw Error("Диск");
+    const shape = (deg, dist) =>
+      [
+        50 + dist * Math.sin((Math.PI * deg) / 180),
+        50 - dist * Math.cos((Math.PI * deg) / 180),
+      ].join(" ");
+    const paths = [];
+    for (let i = 0; i < ticks; i++)
+      paths.push(
+        '<path data-division="' +
+          i +
+          '" stroke="#142b3d" stroke-width=".55" d="M50 1v4" transform="rotate(' +
+          (i * 360) / ticks +
+          ' 50 50)"/>',
+      );
+    for (const [index, bits] of (table || []).entries()) {
+      const start = (index * 360) / table.length,
+        end = ((index + 1) * 360) / table.length;
+      [...bits].forEach((v, j) => {
+        const ri = 8 + 12 * j,
+          ro = ri + 11;
+        paths.push(
+          '<path data-bit="' +
+            v +
+            '" fill="' +
+            (v === "1" ? "#0c4960" : "#ddf8f0") +
+            '" d="M' +
+            shape(start, ri) +
+            " A" +
+            ri +
+            " " +
+            ri +
+            " 0 0 1 " +
+            shape(end, ri) +
+            " L" +
+            shape(end, ro) +
+            " A" +
+            ro +
+            " " +
+            ro +
+            " 0 0 0 " +
+            shape(start, ro) +
+            'Z"/>',
+        );
+      });
+    }
+    return (
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+      2 * r +
+      'mm" height="' +
+      2 * r +
+      'mm" viewBox="0 0 100 100"><circle cx="50" cy="50" r="49.7" fill="#fff" stroke="#142b3d" stroke-width=".6"/>' +
+      paths.join("") +
+      '<path stroke="#e85839" stroke-width="1" d="M50 50L' +
+      shape(dial, 47) +
+      '"/></svg>'
+    );
+  }
+  // Одна строка на узел и по одному ответвлению на каждую связь.
+  // Избегаем наложений и пересечений даже при перекрытии блоков в редакторе.
+  function relief(p) {
+    let y=5;
+    const marks=[];
+    for(const n of p.nodes){
+      const targets=p.edges.filter(e=>e[0]===n.id);
+      const mid=y+8*Math.max(1,targets.length);
+      const type=String(n.type).replace(/[^a-zA-Z0-9_]/g,"").slice(0,14);
+      marks.push(`<rect x="5" y="${mid-5}" width="46" height="10" rx="2"/><text x="8" y="${mid+1.3}">${Number(n.id)} ${type}</text>`);
+      targets.forEach(([,dest,port],i)=>{
+        const h=y+8+i*16;
+        marks.push(`<path d="M51 ${mid}H64V${h}H112"/><path fill="black" d="M112 ${h-3}l5 3-5 3Z"/><rect x="120" y="${h-5}" width="30" height="10"/><text x="123" y="${h+1.3}">${Number(dest)} / ${Number(port)+1}</text>`);
+        for(let j=0;j<=port&&j<8;j++) marks.push(`<circle cx="${72+5*j}" cy="${h-3}" r="1" fill="black"/>`);
+      });
+      y+=16*Math.max(1,targets.length)+4;
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="155mm" height="${y}mm" viewBox="0 0 155 ${y}"><title>Слева источник, справа номер приёмника и вход. Точки обозначают вход.</title><g stroke="black" stroke-width="1" fill="none" font-size="3.6" font-family="monospace">${marks.join("").replaceAll("<text ",'<text stroke="none" fill="black" ')}</g></svg>`;
+  }
+  return {
+    explanation,
+    glossary,
+    relief,
+    describeTrace,
+    interval,
+    clip,
+    tracks,
+    capture,
+    failure,
+    index,
+    next,
+    notes,
+    changes,
+    speech,
+    parts,
+    story,
+    editor,
+    bus,
+  };
+})();
+if (typeof module !== "undefined") module.exports = LessonTools;
+
+"use strict";
 const esc = (v) =>
   String(v).replace(
     /[&<>"']/g,
@@ -8098,7 +8626,12 @@ function renderGraph(action) {
           instruction07("Открыть JSON", "Open JSON"),
         ) +
         cmd("export", "Download", "JSON") +
-        cmd("workspaceCopy", "Download", "Workspace", instruction07("Обезличенная схема", "Review copy")) +
+        cmd(
+          "workspaceCopy",
+          "Download",
+          "Workspace",
+          instruction07("Обезличенная схема", "Review copy"),
+        ) +
         cmd("assist", "Sparkles", instruction07("Помощник", "Assistant")) +
         cmd(
           "addBlock",
@@ -8275,7 +8808,10 @@ function renderGraph(action) {
   });
   bind("#workspaceCopy", () => {
     try {
-      download("Flow-Review.json", JSON.stringify(workspaceCircuit(p), null, 2));
+      download(
+        "Flow-Review.json",
+        JSON.stringify(workspaceCircuit(p), null, 2),
+      );
     } catch (e) {
       toast(e.message);
     }
@@ -8352,7 +8888,7 @@ function renderGraph(action) {
     <label>${tr("Лист", "Sheet")}<select id="sheetView"><option value="0">${tr("Все", "All")}</option>${[...new Set(p.nodes.map((n) => n.sheet ?? 1))].map((i) => `<option value="${i}" ${i === sheet ? "selected" : ""}>${i}</option>`).join("")}</select></label></div>
     <p>${tr("Shift и рамка или выбор по номерам. Стрелки сдвигают блоки. Отключение действует только в симуляторе.", "Shift and drag a box or select IDs. Arrow keys move blocks. Muting applies to simulation only.")}</p>
     <div class="wrap">${p.nodes.map((n) => `<label><input type="checkbox" data-pick="${n.id}" ${selectedIds().has(n.id) ? "checked" : ""}>#${n.id} ${blockName(n.type)}</label>`).join("")}</div>
-    <div class="wrap">${button("groupMove", tr("Выделить", "Select"))}${button("boxPick", tr("Рамка", "Box select"))}${button("copyPart", tr("Копировать", "Copy"))}${clip ? button("pastePart", tr("Вставить", "Paste")) : ""}${button("alignFlow", tr("Выровнять", "Align"))}${button("svgFlow", "SVG")}
+    <div class="wrap">${button("groupMove", tr("Выделить", "Select"))}${button("boxPick", tr("Рамка", "Box select"))}${button("copyPart", tr("Копировать", "Copy"))}${clip ? button("pastePart", tr("Вставить", "Paste")) : ""}${button("alignFlow", tr("Выровнять", "Align"))}${button("svgFlow", "SVG")}${button("reliefExport", tr("Рельеф SVG","Relief SVG"))}
     ${button("muteFlow", tr("Отключить ветвь", "Mute branch"))}${button("resumeFlow", tr("Включить всё", "Unmute all"))}</div>
     <div class="wrap">${button("projectFlow", tr("Второй экран с указкой", "Second screen with pointer"))}
     <input id="groupName" maxlength="32" placeholder="${tr("Имя группы", "Group name")}">${button("saveGroup", tr("Сгруппировать", "Group"))}</div>
@@ -8466,6 +9002,7 @@ function renderGraph(action) {
       muted.clear();
       reset();
     });
+    bind("#reliefExport",()=>download("Flow-relief.svg",LessonTools.relief(p)));
     bind("#svgFlow", () => download("Flow.svg", E.svg(p)));
     for (const b of all("[data-jump]"))
       b.onclick = () => {
@@ -8837,6 +9374,18 @@ function renderGraph(action) {
             );
         }),
     );
+    let pointerMode;
+    space.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (pointerMode && event.pointerType !== pointerMode && wire !== null) {
+          wire = null;
+          mark();
+        }
+        pointerMode = event.pointerType;
+      },
+      true,
+    );
     space.onpointerdown = (e) => {
       if (e.target.closest("button,[data-cut]") || drag) return;
       const el = e.target.closest(".brick"),
@@ -9087,7 +9636,45 @@ function renderGraph(action) {
      )
      .join("")}
    ${p.nodes.map((a) => (["button", "touch", "expander"].includes(a.type) ? `<button class="trial" data-test="${a.id}">${sym("Play")} #${a.id} · ${tr("Нажать", "Press")}</button>` : E.limits(p, a) && a.type !== "hour" ? `<label>#${a.id} · ${blockName(a.type)} <input type="range" data-level="${a.id}" min="${E.limits(p, a)[0]}" max="${E.limits(p, a)[1]}" value="${mem[a.id]?.level ?? mem[a.id]?.y ?? 0}"></label>` : "")).join("")}<p id="readings"></p>`;
-    if (n) wireNodeFields(n, p, commit, focusNode, fit);
+    if (n) {
+      wireNodeFields(n, p, commit, focusNode, fit);
+      const actions = document.createElement("div");
+      actions.className = "wrap";
+      const action = (label, callback) => {
+        const b = document.createElement("button");
+        b.textContent = label;
+        b.onclick = callback;
+        actions.append(b);
+      };
+      for (const id of new Set(
+        p.edges.filter((e) => e[0] === n.id).map((e) => e[1]),
+      ))
+        action("→ #" + id + " · " + blockName(find(id).type), () => {
+          if (leaveSource()) { branch=null; focusNode(id); }
+        });
+      for (const step of [-1, 1]) {
+        const target = (n.sheet ?? 1) + step;
+        if (target >= 1 && target <= 16)
+          action(tr("На лист ", "To sheet ") + target, () => {
+            if (!leaveSource()) return;
+            commit(() => {
+              n.sheet = target;
+            });
+            focusNode(n.id);
+          });
+      }
+      const glossary = LessonTools.glossary(p.nodes);
+      if (glossary)
+        actions.insertAdjacentHTML(
+          "beforeend",
+          "<details><summary>" +
+            tr("Словарь", "Terms") +
+            "</summary><pre>" +
+            esc(glossary) +
+            "</pre></details>",
+        );
+      side.prepend(actions);
+    }
     qs("#debounce").onchange = (e) => {
       debounce = e.target.checked;
       tick();
@@ -9190,7 +9777,7 @@ function renderGraph(action) {
                 "Block missing from this circuit · #",
               ) + id,
             );
-          if (leaveSource()) focusNode(id);
+          if (leaveSource()) { branch=null; focusNode(id); }
         };
     for (const el of all("[data-drop]"))
       el.onchange = () => {
@@ -9333,6 +9920,14 @@ function renderGraph(action) {
       sourceEditor(viewport, liveCode, (code) => {
         try {
           const nextGraph = Graph.sync(p, code);
+          const preview = LessonTools.changes(liveCode, code);
+          if (
+            preview &&
+            !confirm(
+              tr("Изменения параметров", "Parameter changes") + "\n" + preview,
+            )
+          )
+            return;
           commit(() => {
             p = nextGraph;
           }, true);
@@ -9341,6 +9936,69 @@ function renderGraph(action) {
         }
       });
       const edit = qs(".editor textarea", viewport);
+      const explanation = document.createElement("details");
+      explanation.innerHTML =
+        '<summary>Разбор скетча</summary><label><input type="checkbox" checked> Только выбранный блок</label><pre></pre>';
+      const lesson = LessonTools.explanation(Graph, p);
+      const guide = document.createElement("details");
+      guide.innerHTML = "<summary>Алгоритм и библиотеки</summary><pre></pre>";
+      guide.querySelector("pre").textContent =
+        lesson.lines.join("\n") +
+        "\n\n" +
+        [...lesson.usage]
+          .map(([file, ids]) => file + " · #" + ids.join(", #"))
+          .join("\n");
+      viewport.prepend(explanation, guide);
+const notebook=document.createElement("details");
+      notebook.innerHTML='<summary>Тетрадь прогноза</summary><p>Выберите строку записи и предскажите значение после неё. Выполняется один шаг модели Flow с текущими входами, без запуска скетча на устройстве.</p><label>Присваивание в loop<select id="lineStudy"></select></label><label>Прогноз<input type="number" step="any" id="lineForecast" required></label><button type="button" id="lineStep">Проверить шаг</button><p role="status"></p>';
+      const selectLine=notebook.querySelector("select");
+      let loop=false;
+      liveCode.split("\n").forEach((row,i)=>{
+        if(row.startsWith("void loop"))loop=true;
+        if(!loop)return;
+        const writes=[...row.matchAll(/\bv(\d+)\s*=(?!=)/g)];
+        if(writes.length!==1||!find(+writes[0][1]))return;
+        const option=new Option((i+1)+" · "+row.trim(),writes[0][1]);
+        option.selected=Number(option.value)===selected;
+        selectLine.add(option);
+      });
+      notebook.querySelector("button").onclick=()=>{
+        const result=notebook.querySelector('[role=status]');
+        const guess=notebook.querySelector("input").valueAsNumber;
+        if(!Number.isFinite(guess)||edit.value!==liveCode){
+          result.textContent="Введите прогноз и примените изменения кода.";return;
+        }
+        const snapshot=structuredClone(mem),id=selectLine.value;
+        Graph.run(p,snapshot,performance.now()-started,{muted,debounce});
+        const actual=Number(snapshot[id].y);
+        result.textContent="v"+id+" · прогноз "+guess+" · результат шага "+actual+" · "+(actual===guess?"совпало":"проверьте условие");
+      };
+      if(selectLine.options.length)viewport.prepend(notebook);
+
+      function explain() {
+        const body = explanation.querySelector("pre");
+        body.replaceChildren();
+        for (const info of LessonTools.notes(
+          liveCode,
+          map,
+          selected,
+          explanation.querySelector("input").checked,
+        )) {
+          const line = document.createElement(info.mark ? "mark" : "span");
+          line.textContent =
+            info.number +
+            " · " +
+            info.stage +
+            " · " +
+            info.mark +
+            " · " +
+            info.row +
+            "\n";
+          body.append(line);
+        }
+      }
+      explanation.onchange = explain;
+      explain();
       function pointToBlock() {
         const lineIndex =
           edit.value.slice(0, edit.selectionStart).split("\n").length - 1;
@@ -9352,6 +10010,7 @@ function renderGraph(action) {
         if (find(id) && id !== selected) {
           selected = id;
           picked.clear();
+          explain();
           inspect();
         }
       }
@@ -9598,10 +10257,10 @@ function workspaceCircuit(p) {
       const { samples, out } = Engineering.simulate(p, csv);
       const expected = {};
       for (const id of out) {
-        const values = samples.map(row => row.values[id]);
+        const values = samples.map((row) => row.values[id]);
         if (values.every(Number.isFinite)) expected[id] = values;
       }
-      vectors[mode] = {csv, expected};
+      vectors[mode] = { csv, expected };
     }
   }
   const loc = [];
@@ -9609,7 +10268,9 @@ function workspaceCircuit(p) {
   const profiles = Object.entries(Graph.boards).map(([key, b]) => ({
     board: key,
     label: b.label,
-    allowed: Object.fromEntries(p.nodes.map(n => [n.type,Graph.options(b,n.type)])),
+    allowed: Object.fromEntries(
+      p.nodes.map((n) => [n.type, Graph.options(b, n.type)]),
+    ),
   }));
   return {
     format: "mango-flow-review-1",
@@ -9617,7 +10278,7 @@ function workspaceCircuit(p) {
     revision: Graph.programId(p),
     board: p.board,
     profiles,
-    nodes: p.nodes.map(n => ({
+    nodes: p.nodes.map((n) => ({
       id: n.id,
       type: n.type,
       unit: units.get(n.id) || "",
@@ -9625,8 +10286,10 @@ function workspaceCircuit(p) {
       parameter: Number.isFinite(n.value) ? n.value : null,
       physical: Graph.def[n.type][1] !== 1,
     })),
-    edges: p.edges.map(([from,to,slot]) => [from,to,slot]),
-    lines: Object.fromEntries(loc.flatMap((id,i)=>Number.isSafeInteger(id)?[[i+1,id]]:[])),
+    edges: p.edges.map(([from, to, slot]) => [from, to, slot]),
+    lines: Object.fromEntries(
+      loc.flatMap((id, i) => (Number.isSafeInteger(id) ? [[i + 1, id]] : [])),
+    ),
   };
 }
 
@@ -10465,6 +11128,18 @@ function simulationBench(p, muted, commit) {
   <textarea id="signalCsv" aria-label="CSV" rows="4"></textarea>
   <div class="wrap">${button("stepSignal", tr("Шаг", "Step"))}${button("breakSignal", tr("До изменения", "Until change"))}${button("runSignal", tr("Прогон", "Run"), "primary")}${button("saveSignal", tr("Запомнить эталон", "Set reference"))}${button("saveVCD", "VCD")}${button("saveCSV", "CSV")}</div>
   <div class="wrap">${button("rewindSignal", "← 20")}</div>
+  <details><summary>Курсор и порог</summary><div class="wrap">
+   <label>Сигнал <select id="searchLine">${options(p.nodes, 0)}</select></label>
+   <label>Выше <input type="number" step="any" value="0" id="signalThreshold" required></label>
+   <button id="firstAbove">Найти первый</button><button id="nextEdge">К изменению</button><button id="prevStep">← 1</button>
+   <button id="measureStart">Начало замера</button>
+   <label>Шина · номера через пробел <input type="text" id="busList" maxlength="60"></label>
+   <label>Прогноз <input type="text" id="prediction" maxlength="20"></label>
+   <label>Фиксировать ось <input type="checkbox" id="lockAxes"></label>
+   <label>Этапы · начало конец подпись (мс)<textarea rows="3" maxlength="2000" id="signalNotes" placeholder="0 500 Запуск"></textarea></label>
+   <button id="clipTrace">Сохранить участок от начала замера до курсора</button>
+   <label>Участок JSON<input type="file" id="loadClip" accept=".json"></label>
+   <pre id="trendLine"></pre><pre id="traceRead"></pre></div></details>
   <div role="status" id="signalStatus"></div>
   <details><summary>${tr("События, покрытие и шина I²C", "Events, coverage and I²C")}</summary>
   <p>${tr("Столбец ms задаёт доставку. Для запаздывания пишите значение@время, например 8@20 в строке 50. Старый пакет пропускается. Шина показывает модель обмена за выбранный шаг.", "ms is arrival time. Enter value@time, e.g. 8@20 at row 50. Older packets are skipped. The bus models transactions for this step.")}</p><pre id="busSignal"></pre></details>
@@ -10492,6 +11167,7 @@ function simulationBench(p, muted, commit) {
     chart = qs("#oscillo");
   FlowScenarios.ui(p, commit, csv, run);
   csv.value = old?.csv ?? E.stimuli(p);
+  let clipStart = 0;
   let cursor = -1;
   const first = qs("#ruleA"),
     second = qs("#ruleB");
@@ -10560,9 +11236,15 @@ function simulationBench(p, muted, commit) {
     }
   });
   const savedCsv = csv.value;
+  let anchor = null;
+  const axes = new Map();
   csv.oninput = () => {
     csv.dataset.unsaved = String(csv.value !== savedCsv);
     cursor = -1;
+    anchor = null;
+    clipStart = 0;
+    qs("#trendLine").textContent = "";
+    qs("#traceRead").textContent = "";
     chart.replaceChildren();
     status.textContent = "";
     qs("#busSignal").textContent = "";
@@ -10586,6 +11268,36 @@ function simulationBench(p, muted, commit) {
     csv.oninput();
     run("runSignal");
   });
+  qs("#loadClip").onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      if (file.size > 150000) throw Error("JSON ≤ 150 KB");
+      const data = JSON.parse(await file.text());
+      if (
+        data.kind !== "mango-signal/1" ||
+        !Number.isInteger(data.index) ||
+        data.index < 0 ||
+        typeof data.sections !== "string" ||
+        data.sections.length > 2000 ||
+        data.circuit !== Graph.programId(p) ||
+        data.muted !== [...muted].sort().join(",")
+      )
+        throw Error("Проверьте схему и отключённые блоки");
+      const trace = E.simulate(p, data.csv, muted);
+      if (!trace.samples[data.index]) throw Error("Шаг");
+      LessonTools.interval(data.sections, 0);
+      csv.value = data.csv;
+      csv.oninput();
+      qs("#signalNotes").value = data.sections;
+      clipStart = data.index;
+      cursor = clipStart - 1;
+      run("stepSignal");
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
   qs("#loadCsv").onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
@@ -10620,9 +11332,31 @@ function simulationBench(p, muted, commit) {
           ? E.mismatch(ref, old.ref)
           : 0
         : -1;
-      if (action === "rewindSignal")
+      const previousCursor = cursor;
+      const key = +qs("#searchLine").value;
+      if (action === "measureStart") {
+        cursor = Math.max(cursor, 0);
+        anchor = samples[cursor].t;
+      } else if (action === "firstAbove" || action === "nextEdge") {
+        const threshold = qs("#signalThreshold");
+        if (action === "firstAbove" && !threshold.reportValidity()) return;
+        const found = LessonTools.next(
+          samples,
+          cursor,
+          key,
+          action === "firstAbove" ? threshold.valueAsNumber : undefined,
+        );
+        if (found === null) {
+          status.textContent = "Нет совпадения";
+          return;
+        }
+        cursor = found;
+      } else if (action === "prevStep")
+        cursor = LessonTools.index(samples, cursor, -1);
+      else if (action === "rewindSignal")
         cursor = Math.max(0, (cursor < 0 ? samples.length - 1 : cursor) - 20);
-      else if (action === "stepSignal") cursor = (cursor + 1) % samples.length;
+      else if (action === "stepSignal")
+        cursor = LessonTools.index(samples, cursor, 1);
       else if (action === "breakSignal") {
         const start = cursor < 0 || cursor === samples.length - 1 ? 0 : cursor;
         cursor = samples.findIndex(
@@ -10633,8 +11367,46 @@ function simulationBench(p, muted, commit) {
         if (cursor < 0) cursor = samples.length - 1;
       } else
         cursor = diff >= 0 && diff < samples.length ? diff : samples.length - 1;
+      if (action === "clipTrace") {
+        if (anchor === null || previousCursor < clipStart)
+          throw Error("Выберите начало и конец");
+        cursor = previousCursor;
+        const start = samples.findIndex((s) => s.t === anchor);
+        const data = LessonTools.clip(
+          csv.value,
+          start,
+          cursor,
+          qs("#signalNotes").value,
+        );
+        data.circuit = Graph.programId(p);
+        data.muted = [...muted].sort().join(",");
+        return download("Signal.json", JSON.stringify(data));
+      }
+      cursor = Math.max(cursor, clipStart);
       const sample = samples[cursor],
         end = samples.at(-1).t;
+      const sections = LessonTools.interval(qs("#signalNotes").value, sample.t);
+      qs("#trendLine").textContent =
+        sections +
+        "\n" +
+        LessonTools.describeTrace(samples.slice(clipStart), key);
+      const predicted = qs("#prediction").value.trim();
+      const ids = qs("#busList").value.trim();
+      qs("#traceRead").textContent =
+        "#" +
+        key +
+        " · " +
+        sample.values[key] +
+        (predicted
+          ? " · " +
+            predicted +
+            (Number(predicted) === sample.values[key] ? " ✓" : " ×")
+          : "") +
+        (anchor == null ? "" : " · Δ " + (sample.t - anchor) + " ms") +
+        (ids
+          ? " · 0b" +
+            LessonTools.bus(sample.values, ids.split(/\s+/).map(Number))
+          : "");
       const x = (t) =>
         Math.round(
           110 + (380 * (t - samples[0].t)) / (end - samples[0].t || 1),
@@ -10702,16 +11474,27 @@ function simulationBench(p, muted, commit) {
         p.nodes
           .map((n, i) => {
             const values = samples.map((s) => s.values[n.id]),
-              min = Math.min(...values, 0),
-              max = Math.max(...values, 1),
+              [min, max] =
+                qs("#lockAxes").checked && axes.has(n.id)
+                  ? axes.get(n.id)
+                  : [Math.min(...values, 0), Math.max(...values, 1)],
               y = i * 43 + 31;
+            axes.set(n.id, [min, max]);
+            const gap = (j) =>
+              samples[j].faults.includes(n.id) ||
+              samples[j].stale.includes(n.id);
             const d = values
-              .map(
-                (v, j) =>
-                  (j ? "H" : "M") +
-                  x(samples[j].t) +
-                  (j ? "V" : " ") +
-                  Math.round(y - (24 * (v - min)) / (max - min)),
+              .map((v, j) =>
+                gap(j)
+                  ? ""
+                  : (j && !gap(j - 1) ? "H" : "M") +
+                    x(samples[j].t) +
+                    (j && !gap(j - 1) ? "V" : " ") +
+                    Math.round(
+                      y -
+                        (24 * (Math.max(min, Math.min(max, v)) - min)) /
+                          (max - min),
+                    ),
               )
               .join("");
             return `<text x="2" y="${y}" fill="currentColor">#${n.id} · ${sample.values[n.id]}</text><path fill="none" stroke="${E.color(n)}" stroke-width="2" d="${d}"/>`;
@@ -10748,6 +11531,11 @@ function simulationBench(p, muted, commit) {
   }
   for (const id of [
     "stepSignal",
+    "clipTrace",
+    "prevStep",
+    "firstAbove",
+    "nextEdge",
+    "measureStart",
     "rewindSignal",
     "breakSignal",
     "runSignal",
@@ -12118,7 +12906,9 @@ function lampLesson() {
       if (!voice) return available();
       stopReading();
       try {
-        const utterance = new SpeechSynthesisUtterance(message);
+        const utterance = new SpeechSynthesisUtterance(
+          LessonTools.speech(message),
+        );
         utterance.voice = voice;
         utterance.lang = voice.lang;
         utterance.rate = StudioAccess.options().speechRate ?? 1;
@@ -15454,6 +16244,882 @@ const MeterBench = ({
 };
 if (typeof module !== "undefined") module.exports = MeterBench;
 
+// Models are evaluated from form data only. No hardware, clock or playback.
+function TimeBench({
+  register,
+  t,
+  format: f,
+  output: out,
+  seq,
+  int,
+  count,
+  input,
+  check,
+  pad,
+}) {
+  const add = register(t("Время и движение", "Time and motion"));
+  const fix = (n) => +n.toPrecision(14);
+  add(
+    "inrush",
+    "Три нагрузки · порядок пуска",
+    "Startup sequences",
+    ["A", "B", "C"]
+      .flatMap((k, i) => [[k + " mA", 100 + i * 50], input(k + " ms", 4 - i)])
+      .concat([
+        ["Δ ms", 1],
+        ["max mA", 320],
+      ]),
+    (...args) => {
+      const [step, limit] = args.slice(6);
+      const rows = ["ABC", "ACB", "BAC", "BCA", "CAB", "CBA"].map((order) => {
+        const loads = [...order].map((letter, i) => {
+          const n = 2 * "ABC".indexOf(letter);
+          return {
+            start: fix(i * step),
+            end: fix(i * step + args[n + 1]),
+            current: args[n],
+          };
+        });
+        const peak = Math.max(
+          ...loads.map(({ start }) =>
+            fix(
+              loads.reduce(
+                (sum, l) =>
+                  sum + (l.start <= start && l.end > start ? l.current : 0),
+                0,
+              ),
+            ),
+          ),
+        );
+        return { order, peak, end: Math.max(...loads.map((l) => l.end)) };
+      });
+      return out(
+        rows
+          .map(
+            (r) =>
+              r.order +
+              " · " +
+              f(r.peak) +
+              " mA · " +
+              f(r.end) +
+              " ms" +
+              (r.peak > limit ? " ⚠" : ""),
+          )
+          .join("\n"),
+        [rows.map((r) => r.peak)],
+        rows.every((r) => r.peak > limit),
+        rows.map((r) => r.order),
+      );
+    },
+  );
+  add(
+    "riseTime",
+    "Плавный пуск",
+    "Linear startup",
+    [["I mA", 400], input("Δ ms", 10), ["t ms", 5]],
+    (i, d, cursor) => {
+      const at = (x) => i * Math.min(1, x / d);
+      return out(
+        f(cursor) + " ms · " + f(at(cursor)) + " mA",
+        [seq(101, (n) => at((n * d) / 100))],
+        false,
+        ["0", d + " ms"],
+        cursor <= d ? [cursor / d] : [],
+      );
+    },
+  );
+  add(
+    "summer",
+    "ОУ · инвертирующий сумматор",
+    "Inverting summer",
+    [
+      input("A V", 1, -100),
+      input("B V", 0, -100),
+      ["RA Ω", 1000],
+      ["RB Ω", 1000],
+      ["Rf Ω", 2000],
+    ],
+    (a, b, x, y, r) => {
+      if (!x || !y || !r)
+        return out(t("Разрыв цепи · R = 0", "Disconnected · R = 0"), [], true);
+      const ka = -r / x,
+        kb = -r / y;
+      return out(
+        "KA = " +
+          f(ka) +
+          " · KB = " +
+          f(kb) +
+          " · U = " +
+          f(ka * a + kb * b) +
+          " V",
+      );
+    },
+  );
+  add(
+    "reject",
+    "Подавление синфазной помехи",
+    "Common mode rejection",
+    [
+      input("A V", 1, -100),
+      input("B V", 1, -100),
+      ["Noise V", 3],
+      ["KA", 2],
+      ["KB", 2],
+    ],
+    (a, b, n, x, y) => {
+      const base = x * a - y * b,
+        noise = (x - y) * n;
+      return out(
+        "U = " + f(base + noise) + " V · ΔU = " + f(noise) + " V",
+        [[base, base + noise]],
+        false,
+        ["A−B", "A−B + Δ"],
+      );
+    },
+  );
+  add(
+    "slew",
+    "Ограничение скорости и восстановление",
+    "Slew and recovery",
+    [input("V", 3), input("V/µs", 1), input("max V", 5), input("ON µs", 10)],
+    (v, r, limit, on) => {
+      const peak = Math.min(v, limit, r * on),
+        recovery = peak / r,
+        end = on + recovery;
+      const ideal = [0, 0, v, v, 0, 0],
+        xs = [0, 0, peak / r, on, on, end];
+      const text =
+        "↑ " +
+        f(peak / r) +
+        " µs · ↓ " +
+        f(recovery) +
+        " µs · " +
+        f(on) +
+        "…" +
+        f(end) +
+        " µs";
+      return {
+        ...out(text, [ideal, [0, 0, peak, peak, peak, 0]], peak < v, [
+          "0",
+          f(end) + " µs",
+        ]),
+        positions: xs.map((x) => x / end),
+        highlights: [[on / end, 1]],
+      };
+    },
+  );
+  add(
+    "quadrature",
+    "Энкодер · поменяйте A и B",
+    "Encoder · swap A and B",
+    [
+      count("PPR", 4, 32),
+      count(t("Обороты", "Turns"), 2, 4),
+      [t("Назад", "Reverse"), false],
+      ["A ↔ B", false],
+      int("#", 2, 0, 512),
+      [t("Запись AB", "Trace AB"), "00 01 11 10 00"],
+    ],
+    (ppr, turns, reverse, swap, cursor, trace) => {
+      const ring = ["00", "01", "11", "10"];
+      const dir = reverse === swap ? 1 : -1;
+      const steps = seq(
+        ppr * 4 * turns + 1,
+        (n) => ring[(4 + ((dir * n) % 4)) % 4],
+      );
+      const mark = seq(steps.length, (i) => +(i > 0 && i % (4 * ppr) === 0));
+      const chosen = Math.min(cursor, steps.length - 1);
+      const dial = (360 + (((dir * chosen * 90) / ppr) % 360)) % 360;
+      const table = seq(8, (n) => pad(n ^ (n >> 1), 3));
+      const input = trace.trim().split(/\s+/);
+      check(
+        input.length <= 200 && input.every((s) => ring.includes(s)),
+        "AB · 00 01 11 10",
+      );
+      const delta = input
+        .slice(1)
+        .map((s, i) => (4 + ring.indexOf(s) - ring.indexOf(input[i])) % 4);
+      const errors = delta.flatMap((v, i) =>
+        v === 2 ? [input[i] + "→" + input[i + 1]] : [],
+      );
+      const count = delta.reduce(
+        (s, v) => s + (v === 1 ? 1 : v === 3 ? -1 : 0),
+        0,
+      );
+      const description =
+        "×1 = " +
+        dir * turns * ppr +
+        " · ×4 = " +
+        dir * turns * ppr * 4 +
+        " · Z = " +
+        mark.filter(Boolean).length +
+        "\n#" +
+        chosen +
+        " · " +
+        f(dial) +
+        "° · AB " +
+        steps[chosen] +
+        "\nGray · " +
+        table.join(" ") +
+        "\nAB · " +
+        count +
+        " " +
+        (errors.length
+          ? t("неоднозначно ", "ambiguous ") + errors.join(", ")
+          : "");
+      return {
+        ...out(
+          description,
+          [
+            steps.map((s) => +s[0]),
+            steps.map((s) => +s[1] + 1.5),
+            mark.map((x) => x + 3),
+          ],
+          !!errors.length,
+          [],
+          [chosen / (steps.length - 1)],
+        ),
+        dial,
+        table,
+        ticks: 8,
+        mark,
+      };
+    },
+  );
+  add(
+    "phaseSpeed",
+    "Энкодер · скорость",
+    "Encoder · speed",
+    [
+      ["α°", 359, 0, 360],
+      ["β°", 1, 0, 360],
+      count("PPR", 20, 50000),
+      input("T ms", 10),
+      input("Δt ms", 100),
+      ["Age ms", 12],
+      ["Timeout ms", 20],
+      ["Mode", ["T", "N"]],
+    ],
+    (a, b, ppr, period, duration, age, timeout, mode) => {
+      const delta = ((b - a + 540) % 360) - 180;
+      const rpm =
+        60000 /
+        (ppr *
+          (mode === "T" ? period : duration / Math.floor(duration / period)));
+      const stale = age > timeout || (mode === "N" && duration < period);
+      return out(
+        "Δ " +
+          f(delta) +
+          "° · " +
+          (stale ? t("нет свежего измерения", "stale") : f(rpm) + " rpm"),
+        [],
+        stale,
+      );
+    },
+  );
+  add(
+    "calendar",
+    "Часы · батарея и календарь UTC",
+    "Clock battery and calendar UTC",
+    [
+      int("Y", 2000, 1600, 9900),
+      int("M", 2, 1, 12),
+      int("D", 28, 1, 31),
+      int("h", 23, 0, 23),
+      ["BCD min", "0x59"],
+      int("s", 59, 0, 59),
+      int("Δ s", 1, 0, 315360000),
+      ["CPU", false],
+      ["Battery", true],
+      ["ppm", 10, -10000, 10000],
+    ],
+    (year, m, d, h, minutes, seconds, elapsed, cpu, battery, ppm) => {
+      check(/^0x[0-5][0-9]$/i.test(minutes), "BCD · 0x00…0x59");
+      const last = new Date(Date.UTC(year, m, 0)).getUTCDate();
+      check(d <= last, "D ≤ " + last);
+      const start = Date.UTC(year, m - 1, d, h, +minutes.slice(2), seconds);
+      const date = new Date(start + (cpu || battery ? elapsed : 0) * 1000);
+      const now = date.getUTCHours();
+      const two = (n) => String(n).padStart(2, "0");
+      const text =
+        "BCD " +
+        minutes.slice(2) +
+        " · " +
+        last +
+        " d\n" +
+        date.toISOString().slice(0, 19).replace("T", " ") +
+        " UTC · " +
+        (now % 12 || 12) +
+        ":" +
+        two(date.getUTCMinutes()) +
+        (now < 12 ? " AM" : " PM") +
+        "\nΔ30d = " +
+        f(ppm * 2.592) +
+        " s\n" +
+        t("Два чтения", "Split read") +
+        " · " +
+        minutes.slice(2) +
+        ":" +
+        two(date.getUTCSeconds()) +
+        " → " +
+        t("Снимок", "Snapshot") +
+        " · " +
+        two(date.getUTCMinutes()) +
+        ":" +
+        two(date.getUTCSeconds());
+      return out(text, [], !cpu && !battery);
+    },
+  );
+  add(
+    "alarmDays",
+    "Будильник UTC · следующее событие",
+    "Alarm UTC · next event",
+    [
+      ["UTC", "2026-12-31T12:00"],
+      ["1 Mon … 7 Sun", "12345"],
+      int("h", 9, 0, 23),
+      int("min", 0, 0, 59),
+      count(t("Опросы", "Polls"), 10, 500),
+    ],
+    (stamp, days, h, m, polls) => {
+      const date = new Date(stamp + ":00Z");
+      check(
+        /^\d{4}-\d{2}-\d{2}T\d\d:\d\d$/.test(stamp) &&
+          Number.isFinite(+date) &&
+          date.toISOString().slice(0, 16) === stamp,
+        "YYYY-MM-DDTHH:MM",
+      );
+      check(/^[1-7]{1,7}$/.test(days), "1…7");
+      const next = new Date(date);
+      next.setUTCHours(h, m, 0, 0);
+      while (next <= date || !days.includes(String(next.getUTCDay() || 7)))
+        next.setUTCDate(next.getUTCDate() + 1);
+      const seen = new Set(seq(polls, () => next.toISOString().slice(0, 16)));
+      return out([...seen].join(" ") + " UTC · " + polls + " → " + seen.size);
+    },
+  );
+  const audio = register(t("Учебный звук", "Audio measurements"));
+  audio(
+    "waveMeter",
+    "Шкала dBFS и паузы",
+    "dBFS and pauses",
+    [
+      ["L", "0 1 1 0 0 0 -1 -1 0"],
+      ["R", "0 -1 -1 0 0 0 1 1 0"],
+      count("Hz", 1000, 192000),
+      ["≤ dBFS", -40, -120, 0],
+      ["min ms", 2],
+      ["Δ ms", 20],
+      input("m/s", 340),
+      int(t("С отсчёта", "Start frame"), 0, 0, 2000000),
+      count(t("Окно", "Window"), 512, 4096),
+    ],
+    (
+      left,
+      right,
+      rate,
+      threshold,
+      minPause,
+      delay,
+      speed,
+      offset,
+      size,
+      file,
+    ) => {
+      const parse = (s) =>
+        s
+          .trim()
+          .split(/[\s,;]+/)
+          .map(Number);
+      const [L, R, hz] = file || [parse(left), parse(right), rate];
+      check(L.length === R.length && L.length > offset, "L = R · N > #");
+      const db = (v) => 20 * Math.log10(Math.max(Math.abs(v), 1e-6));
+      let peak = 0;
+      function intervals(key, min) {
+        const list = [];
+        let start = null;
+        for (let j = 0; j <= L.length; j++) {
+          const v = Math.max(Math.abs(L[j]), Math.abs(R[j]));
+          if (j !== L.length) {
+            check(v <= 1, "−1 … +1");
+            peak = Math.max(peak, v);
+            if (key(v)) {
+              start ??= j;
+              continue;
+            }
+          }
+          if (start !== null && j - start >= min) list.push([start, j]);
+          start = null;
+        }
+        return list;
+      }
+      const clips = intervals((v) => v === 1, 2);
+      const pauses = intervals(
+        (v) => db(v) <= threshold,
+        Math.ceil((minPause * hz) / 1000),
+      );
+      const duration = L.length / hz;
+      const end = Math.min(offset + size, L.length);
+      const a = Array.from(L.slice(offset, end)),
+        b = Array.from(R.slice(offset, end));
+      const desc = (r) =>
+        r.length +
+        " · " +
+        r
+          .slice(0, 30)
+          .map(([x, y]) => x + "…" + (y - 1))
+          .join(", ") +
+        (r.length > 30 ? " …" : "");
+      const text =
+        f(duration) +
+        " s · " +
+        hz +
+        " Hz · " +
+        f(db(peak)) +
+        " dBFS (min −120)\nclip · " +
+        desc(clips) +
+        "\n" +
+        t("Паузы", "Pauses") +
+        " · " +
+        desc(pauses) +
+        "\nL / R / mono · #" +
+        offset +
+        "…" +
+        (end - 1) +
+        " · echo " +
+        f((delay * speed) / 2000) +
+        " m";
+      const pos = (n) =>
+        Math.min(1, Math.max(0, (n - offset) / (a.length - 1 || 1)));
+      return {
+        ...out(text, [a, b, a.map((v, i) => (v + b[i]) / 2)], !!clips.length, [
+          f(offset / hz),
+          f((end - 1) / hz) + " s",
+        ]),
+        highlights: clips
+          .filter(([x, y]) => x < end && y > offset)
+          .map(([x, y]) => [pos(x), pos(y - 1)]),
+        clips,
+        pauses,
+        duration,
+      };
+    },
+  );
+  const mechanics = register(t("Механика", "Mechanics"));
+  mechanics(
+    "rotation",
+    "Шестерни · два диска",
+    "Gear pair",
+    [
+      count("ZA", 12, 512),
+      count("ZB", 36, 512),
+      input("rpm", 120, -50000, 50000),
+      ["r mm", 30],
+      input("fps", 2),
+      int("#", 1, 0, 1000),
+    ],
+    (a, b, rpm, r, fps, cursor) => {
+      check(
+        [a, b].every((z) => Number.isInteger(z) && z > 0),
+        "Z > 0",
+      );
+      const freq = rpm / 60,
+        gear = (-rpm * a) / b;
+      const angle = (n) => ((((n * 360 * freq) / fps) % 360) + 360) % 360;
+      const samples = seq(8, (i) => angle(cursor + i));
+      return {
+        ...out(
+          f(rpm) +
+            " rpm = " +
+            f(freq) +
+            " Hz · v = " +
+            f((2 * Math.PI * freq * r) / 1000) +
+            " m/s\nB " +
+            f(gear) +
+            " rpm · " +
+            b +
+            " A ↔ " +
+            -a +
+            " B\n" +
+            samples.map(f).join("° · ") +
+            "°",
+          [samples],
+        ),
+        dial: angle(cursor),
+        ticks: a,
+        radius: r,
+      };
+    },
+  );
+  mechanics(
+    "pulley",
+    "Шкивы и проскальзывание",
+    "Pulley slip",
+    [
+      input("A mm", 50),
+      input("B mm", 100),
+      ["A rpm", 120],
+      ["% slip", 0, 0, 100],
+    ],
+    (a, b, r, slip) => {
+      let ideal = (r * a) / b;
+      return out(f(ideal) + " → " + f(ideal * (1 - slip / 100)) + " rpm");
+    },
+  );
+  mechanics(
+    "balance",
+    "Рычаг и инерция двух точечных масс",
+    "Lever and point masses",
+    [
+      ["A g", 200],
+      input("A mm", 10),
+      ["B g", 100],
+      input("B mm", 20),
+      ["rpm", 120],
+      input("A₂ mm", 5),
+      input("B₂ mm", 10),
+    ],
+    (a, x, b, y, r, u, v) => {
+      const torque = fix(a * x - b * y),
+        moment = a * u * u + b * v * v;
+      check(moment > 0, "I > 0");
+      return out(
+        "Δ = " +
+          f(torque) +
+          " g·mm · " +
+          (torque === 0 ? "✓" : "↻") +
+          "\nω₂ = " +
+          f((r * (a * x * x + b * y * y)) / moment) +
+          " rpm",
+        [[a * x, b * y]],
+        torque !== 0,
+        ["A", "B"],
+      );
+    },
+  );
+  mechanics(
+    "turnLog",
+    "Вращение · сдвиг",
+    "Signed rotation",
+    [["rpm", "60 -60"], input("Δ s", 1)],
+    (record, dt) => {
+      const speeds = record.trim().split(/\s+/).map(Number);
+      check(
+        speeds.every((v) => Number.isFinite(v) && Math.abs(v) < 1e7),
+        "rpm",
+      );
+      const turns = [0];
+      for (const value of speeds) turns.push(turns.at(-1) + (value * dt) / 60);
+      return out("Δ = " + f(turns.at(-1)) + " × 360°", [turns]);
+    },
+  );
+}
+// Read bounded 16-bit little-endian PCM without autoplay or resampling.
+TimeBench.wav = function (buffer) {
+  const v = new DataView(buffer);
+  const tag = (i) => String.fromCharCode(...new Uint8Array(buffer, i, 4));
+  const h = (i) => v.getUint16(i, true),
+    w = (i) => v.getUint32(i, true);
+  if (
+    buffer.byteLength < 44 ||
+    tag(0) !== "RIFF" ||
+    tag(8) !== "WAVE" ||
+    w(4) + 8 !== buffer.byteLength
+  )
+    throw Error("WAV · RIFF");
+  let channels, hz;
+  for (let i = 12; i + 8 <= buffer.byteLength; ) {
+    const n = w(i + 4),
+      start = i + 8;
+    if (n > buffer.byteLength - start) throw Error("WAV · size");
+    if (
+      tag(i) === "fmt " &&
+      n >= 16 &&
+      h(start) === 1 &&
+      h(start + 14) === 16
+    ) {
+      channels = h(start + 2);
+      hz = w(start + 4);
+    }
+    if (
+      tag(i) === "data" &&
+      [1, 2].includes(channels) &&
+      hz > 0 &&
+      hz <= 192000
+    ) {
+      const frames = n / (2 * channels);
+      if (!Number.isInteger(frames) || !frames || frames > 2e6)
+        throw Error("WAV · 1…2 000 000");
+      const channel = (k) =>
+        Float32Array.from({ length: frames }, (_, j) => {
+          const raw = v.getInt16(start + (j * channels + k) * 2, true);
+          return raw / (raw < 0 ? 32768 : 32767);
+        });
+      const left = channel(0);
+      return [left, channels === 2 ? channel(1) : left, hz];
+    }
+    i = start + n + (n % 2);
+  }
+  throw Error("WAV · PCM 16-bit");
+};
+if (typeof module !== "undefined") module.exports = TimeBench;
+
+// Replay a local snapshot. It never touches the MQTT connector or a network API.
+const NetworkTrace = (() => {
+  function inspect(document, now, ttl, step, charge, labels = {}) {
+    const fail = () => {
+      throw Error("Mango Router · trace / events");
+    };
+    const name = (s) =>
+      typeof s === "string" &&
+      s.length > 0 &&
+      s.length <= 80 &&
+      !/[\u0000-\u001f]/.test(s);
+    const valid = (n) => Number.isFinite(n) && n >= 0 && n <= 1e9;
+    const ms = (n) => Math.round(n * 1e3);
+    const trace = document?.trace || document;
+    const { run, events, clients, allowed } = trace ?? {};
+    if (
+      !name(run) ||
+      ![now, ttl, step, charge].every(valid) ||
+      !Array.isArray(events) ||
+      events.length > 2000 ||
+      !Array.isArray(clients) ||
+      clients.length > 100 ||
+      !clients.length ||
+      !clients.every(name) ||
+      new Set(clients).size !== clients.length ||
+      !Array.isArray(allowed) ||
+      !allowed.every((c) => clients.includes(c))
+    )
+      fail();
+    const seen = new Map(),
+      clock = [],
+      records = new Map(),
+      slots = new Map(),
+      shifted = new Map();
+    const bump = (m, n) => m.set(n, (m.get(n) || 0) + 1);
+    for (const packet of events) {
+      const { id, seq, sent, received, interval, value, unit } = packet ?? {};
+      if (
+        !clients.includes(id) ||
+        !Number.isSafeInteger(seq) ||
+        seq < 0 ||
+        !valid(sent) ||
+        !valid(interval) ||
+        interval < 0.001 ||
+        !Number.isFinite(value) ||
+        Math.abs(value) > 1e9 ||
+        !name(unit) ||
+        !Array.isArray(received) ||
+        received.length > 100 ||
+        !received.every((t) => valid(t) && t >= sent)
+      )
+        fail();
+      const key = JSON.stringify([run, id, seq]),
+        body = JSON.stringify([sent, received, interval, value, unit]);
+      if (seen.has(key)) {
+        if (seen.get(key) !== body) fail();
+        continue;
+      }
+      seen.set(key, body);
+      const permit = allowed.includes(id);
+      const send = ms(sent);
+      clock.push({
+        t: send,
+        id,
+        seq,
+        event: permit ? "TX" : "DENY",
+        value,
+        unit,
+        interval,
+      });
+      if (permit && received.length)
+        clock.push({
+          t: ms(Math.min(...received)),
+          id,
+          seq,
+          event: "ACK",
+          value,
+          unit,
+          sent: send,
+        });
+      bump(slots, send);
+      bump(shifted, send + clients.indexOf(id) * step);
+    }
+    clock.sort(
+      (a, b) => a.t - b.t || (a.event === "ACK") - (b.event === "ACK"),
+    );
+    for (const action of clock) {
+      if (action.t > now) break;
+      const current = records.get(action.id) || {};
+      if (action.event === "ACK") {
+        if (!current.last || current.last.sent <= action.sent)
+          current.last = action;
+      } else current.tx = action;
+      records.set(action.id, current);
+    }
+    const nodes = clients.map((id, k) => {
+      const { last, tx } = records.get(id) || {};
+      const label = Object.hasOwn(labels, id) ? labels[id] : "S" + (k + 1);
+      if (!name(label)) fail();
+      const LED = !allowed.includes(id)
+        ? "отказ"
+        : !last
+          ? "нет данных"
+          : now - last.sent > ttl
+            ? "просрочено"
+            : "норма";
+      return {
+        id,
+        label,
+        permit: allowed.includes(id),
+        LED,
+        hold: last ? last.value + " " + last.unit : "—",
+        mAhHour: tx ? charge / tx.interval : 0,
+      };
+    });
+    return {
+      run,
+      nodes,
+      packets: seen.size,
+      clock,
+      peak: Math.max(0, ...slots.values()),
+      staggered: Math.max(0, ...shifted.values()),
+    };
+  }
+  function mount(place) {
+    const initial = {
+      run: "demo",
+      clients: ["t1", "t2"],
+      allowed: ["t1"],
+      events: [
+        {
+          id: "t1",
+          seq: 1,
+          sent: 0,
+          received: [2],
+          value: 21,
+          unit: "°C",
+          interval: 10,
+        },
+        {
+          id: "t2",
+          seq: 1,
+          sent: 0,
+          received: [],
+          value: 20,
+          unit: "°C",
+          interval: 10,
+        },
+      ],
+    };
+    const root = document.createElement("details");
+    root.className = "eng";
+    root.innerHTML =
+      "<summary>Mango Router · " +
+      tr("Сигналы без подключения", "Offline signal replay") +
+      "</summary>" +
+      "<p>Локальная модель. Время от старта. Заряд в мА·с на посылку. Пик измеряется по всем отправкам в одну миллисекунду за весь прогон.</p>" +
+      '<label>JSON · до 1 МБ<input id="traceFile" type="file" accept=".json"></label>' +
+      '<div class="wrap">' +
+      ["Часы, мс", "Срок, мс", "Сдвиг стартов, мс", "Заряд, мА·с"]
+        .map(
+          (s, i) =>
+            "<label>" +
+            s +
+            ' <input type="number" required min="0" step="' +
+            (i === 3 ? "any" : "1") +
+            '" value="' +
+            [2000, 15000, 250, 2][i] +
+            '"></label>',
+        )
+        .join("") +
+      "</div>" +
+      '<button type="button" id="traceNext">Следующее время</button> <button type="button" id="traceSave">Сохранить опыт JSON</button>' +
+      '<pre role="status"></pre>';
+    place.prepend(root);
+    const file = root.querySelector("input[type=file]"),
+      fields = [...root.querySelectorAll("input[type=number]")],
+      out = root.querySelector("pre");
+    let current = initial,
+      previous,
+      serial = 0;
+    function draw() {
+      try {
+        const params = fields.map((f) =>
+          f.checkValidity() ? f.valueAsNumber : NaN,
+        );
+        previous = inspect(current, ...params, current.labels);
+        const r = previous;
+        out.textContent = [
+          "Контроллер · " + r.run + " · " + r.packets + " пакетов",
+          ...r.nodes.map(
+            (n) =>
+              n.label +
+              " ↔ " +
+              n.id +
+              " · " +
+              (n.permit ? "разрешено" : "нет прав") +
+              " · LED " +
+              n.LED +
+              " · удержание " +
+              n.hold +
+              " · " +
+              Number(n.mAhHour.toFixed(6)) +
+              " мА·ч за час",
+          ),
+          "Одновременно · " + r.peak + " → " + r.staggered,
+          ...r.clock
+            .filter((e) => e.t <= params[0])
+            .map((e) => e.t + " ms · " + e.id + " #" + e.seq + " " + e.event),
+        ].join("\n");
+      } catch (e) {
+        out.textContent = e.message;
+        previous = null;
+      }
+    }
+    file.onchange = async () => {
+      const f = file.files[0],
+        ticket = ++serial;
+      if (!f) return;
+      try {
+        if (f.size > 1e6) throw Error();
+        const data = JSON.parse(await f.text());
+        if (serial !== ticket) return;
+        inspect(data, 0, 0, 0, 0, data.labels);
+        current = { trace: data.trace ?? data, labels: data.labels };
+        draw();
+      } catch {
+        if (serial === ticket)
+          out.textContent = "Ошибка JSON · предыдущая модель сохранена";
+      }
+    };
+    fields.forEach((f) => (f.oninput = draw));
+    root.querySelector("#traceNext").onclick = () => {
+      fields[0].value =
+        previous?.clock.find((e) => e.t > fields[0].valueAsNumber)?.t ?? 0;
+      draw();
+    };
+    root.querySelector("#traceSave").onclick = () => {
+      if (previous)
+        download(
+          "Mango-Trace.json",
+          JSON.stringify({
+            trace: current.trace ?? current,
+            labels: Object.fromEntries(
+              previous.nodes.map((n) => [n.id, n.label]),
+            ),
+            report: previous,
+          }),
+        );
+    };
+    draw();
+  }
+  return { inspect, mount };
+})();
+if (typeof module !== "undefined") module.exports = NetworkTrace;
+
 // One small, bounded truth table for the open Flow graph. Unknown inputs
 // propagate through combinational logic; outputs with stored state are rejected.
 const LabExercises = (() => {
@@ -16488,6 +18154,9 @@ const StudioBench = (() => {
     (typeof MeterBench === "undefined"
       ? require("./benchMeasures")
       : MeterBench)(env);
+    (typeof TimeBench === "undefined" ? require("./benchTime") : TimeBench)(
+      env,
+    );
     return cases;
   }
   return { experiments };
@@ -16535,7 +18204,14 @@ const Electronics = (() => {
       !ground && !isolated ? "GND ↔ GND" : "",
     ].filter(Boolean);
   }
-  function graph(series, warning = false, pointLabels = [], markers = []) {
+  function graph(
+    series,
+    warning = false,
+    pointLabels = [],
+    markers = [],
+    positions,
+    bands = [],
+  ) {
     const all = series.flat(),
       lo = Math.min(0, ...all),
       hi = Math.max(0, ...all);
@@ -16546,7 +18222,8 @@ const Electronics = (() => {
     <rect width="464" height="158" rx="10" fill="#112d39"/>
     ${range(5, (i) => `<path stroke="#38545d" d="M58 ${17 + i * 27.5}h384"/>`).join("")}
     <text x="5" y="20">${fmt(hi)}</text><text x="5" y="131">${fmt(lo)}</text>
-    ${series.map((row, j) => `<polyline fill="none" stroke="${colors[j]}" stroke-width="2" points="${row.map((v, i) => x(i, row.length) + "," + y(v)).join(" ")}"/>`).join("")}
+    ${bands.map(([start, stop]) => `<rect x="${58 + 384 * start}" y="16" width="${384 * (stop - start)}" height="112" fill="#ff6448" fill-opacity=".2"/>`).join("")}
+    ${series.map((row, j) => `<polyline fill="none" stroke="${colors[j]}" stroke-width="2" points="${row.map((v, i) => (positions ? 58 + 384 * positions[i] : x(i, row.length)) + "," + y(v)).join(" ")}"/>`).join("")}
     ${markers.map((t) => `<path stroke="#ffc35e" stroke-dasharray="4 3" d="M${58 + t * 384} 15v115"/>`).join("")}
     ${pointLabels.map((s, i) => `<text x="${x(i, pointLabels.length)}" y="146" text-anchor="middle">${esc(s)}</text>`).join("")}</svg>`;
   }
@@ -16603,22 +18280,32 @@ const Electronics = (() => {
             : [],
         );
       }
+
       case "amp": {
         check(c < d, "min < max");
-        const ideal = sine(a * b),
-          out = ideal.map((v) => Math.min(d, Math.max(c, v)));
+        const round = (x) => +x.toPrecision(14);
+        const ideal = sine(a * b, e ?? 0).map(round);
+        const out = ideal.map((v) => Math.min(round(d), Math.max(round(c), v)));
+        const clipped = out.filter((v, k) => v !== ideal[k]).length;
+        const gain =
+          a === 0
+            ? null
+            : (Math.max(...out) - Math.min(...out)) / (2 * Math.abs(a));
         return result(
           "Vout · " +
             fmt(Math.min(...out)) +
             " … " +
             fmt(Math.max(...out)) +
             " V · " +
-            out.filter((x, j) => x !== ideal[j]).length +
+            clipped +
             " / " +
             out.length +
-            " clip",
+            " clip\n|K| = " +
+            (gain == null ? "—" : fmt(gain)) +
+            " · " +
+            (gain > 0 ? fmt(20 * Math.log10(gain)) + " dB" : "—"),
           [ideal, out],
-          out.some((x, j) => x !== ideal[j]),
+          clipped > 0,
         );
       }
       case "bridge":
@@ -16690,18 +18377,80 @@ const Electronics = (() => {
           [],
           d < (a * (b + c)) / 1000,
         );
+
       case "start": {
-        const end = Math.max(b + c, e + f);
-        const sum = (t) =>
-          +(t >= c && t < c + b) * a + +(t >= f && t < f + e) * d;
-        const times = [0, c, c + b, f, e + f, end].sort((x, y) => x - y);
-        const peak = Math.max(...times.map(sum));
-        return result(
-          "Imax = " + fmt(peak) + " mA · " + fmt(end) + " ms",
-          [range(301, (n) => sum((n * end) / 300))],
-          peak > g,
-          ["0", fmt(end) + " ms"],
+        // A step needs both limits at the same x. Round relative to the
+        // requested instant to discard the residual of e.g. 0.1 + 0.2.
+        const snap = (x) => +x.toPrecision(15);
+        const left = snap(c + b),
+          right = snap(e + f),
+          end = Math.max(left, right);
+        check(b > 0 && e > 0 && left > c && right > f, "Δt > 0");
+        const times = [...new Set([0, snap(c), left, snap(f), right])].sort(
+          (u, v) => u - v,
         );
+        const channels = (t) => [
+          t >= snap(c) && t < left ? a : 0,
+          t >= snap(f) && t < right ? d : 0,
+        ];
+        const series = [[], [], []],
+          positions = [],
+          over = [];
+        const point = (t, [A, B]) => {
+          positions.push(t / end);
+          series[0].push(snap(A + B));
+          series[1].push(A);
+          series[2].push(B);
+        };
+        let last = [0, 0];
+        times.forEach((t, n) => {
+          point(t, last);
+          last = channels(t);
+          point(t, last);
+          if (snap(total(last)) > g) {
+            if (over.at(-1)?.[1] === t) over.at(-1)[1] = times[n + 1];
+            else over.push([t, times[n + 1]]);
+          }
+        });
+        const peak = Math.max(...series[0]),
+          cursor = h ?? 0,
+          [A, B] = channels(snap(cursor));
+        const bad = [a > g ? "A" : "", d > g ? "B" : ""].filter(Boolean);
+        const duration = over.map(([x, y]) => y - x);
+        const delay = bad.length
+          ? "⚠ " + bad.join(", ") + " > max"
+          : "B ≥ A₀ + " + fmt(snap(a + d) > g ? b : 0) + " ms";
+        return {
+          ...result(
+            "Imax = " +
+              fmt(peak) +
+              " mA · " +
+              fmt(end) +
+              " ms\n" +
+              "t = " +
+              fmt(cursor) +
+              " ms · A " +
+              fmt(A) +
+              " + B " +
+              fmt(B) +
+              " = " +
+              fmt(A + B) +
+              " mA\n" +
+              "> max · " +
+              (duration.map(fmt).join(" + ") || "0") +
+              " = " +
+              fmt(total(duration)) +
+              " ms · " +
+              delay,
+            series,
+            peak > g,
+            ["0", fmt(end) + " ms"],
+            cursor <= end ? [cursor / end] : [],
+          ),
+          positions,
+          over,
+          highlights: over.map(([x, y]) => [x / end, y / end]),
+        };
       }
       case "heat": {
         check(a >= b, "Vin ≥ Vout");
@@ -16878,10 +18627,11 @@ const Electronics = (() => {
       amp: [
         "Насыщение усилителя",
         "Amplifier clipping",
-        ["Vin peak", 1, pos],
+        ["Vin peak", 1],
         ["×", 4, pos],
         ["V min", -3, -100],
         ["V max", 3, -100],
+        ["U₀ V", 0, -100],
       ],
       bridge: [
         "Измерительный мост",
@@ -16949,6 +18699,7 @@ const Electronics = (() => {
           [k + " t₀ ms", 0],
         ]),
         ["max mA", 300],
+        ["t ms", 0],
       ],
       heat: [
         "Линейный стабилизатор",
@@ -17037,7 +18788,7 @@ const Electronics = (() => {
     <p>${tr("Идеальные модели. Все паспортные значения замените своими. Для отключения R2 или R3 задайте ноль.", "Ideal models. Replace all example ratings with datasheet values. Set R2 or R3 to zero to disconnect.")}</p>
     <select id="eeTopic" aria-label="Lab">${Array.from(groups, ([name, keys]) => `<optgroup label="${esc(name)}">${keys.map((k) => `<option value="${k}">${esc(tr(cases[k][0], cases[k][1]))}</option>`).join("")}</optgroup>`).join("")}</select>
     <div class="wrap" id="eeFields"></div>
-    <div id="eeCap" hidden>
+    <label hidden id="eeWave">WAV · PCM 16-bit ≤ 8 MB <input type="file" accept=".wav" id="eeFile"></label><div id="eeCap" hidden>
       <label>${tr("Единица ёмкости", "Capacitance unit")} <select id="eeUnit">
         <option value="1">${tr("мкФ", "µF")}</option><option value="1000">${tr("мФ", "mF")}</option><option value="0.001">${tr("нФ", "nF")}</option>
       </select></label>
@@ -17072,6 +18823,30 @@ const Electronics = (() => {
       undo.hidden = true;
       draw();
     };
+    let recording,
+      generation = 0;
+    const file = qs("#eeFile");
+    file.onchange = async () => {
+      const ticket = ++generation,
+        source = file.files[0];
+      recording = null;
+      if (!source) {
+        draw();
+        return;
+      }
+      try {
+        check(source.size <= 8000000, "WAV ≤ 8 MB");
+        const buffer = await source.arrayBuffer();
+        if (ticket !== generation) return;
+        recording = TimeBench.wav(buffer);
+        draw();
+      } catch (error) {
+        if (ticket !== generation) return;
+        out.textContent = error.message;
+        plot.replaceChildren();
+        file.value = "";
+      }
+    };
     function draw() {
       const key = picker.value,
         defs = cases[key].slice(2);
@@ -17085,15 +18860,51 @@ const Electronics = (() => {
           return el.valueAsNumber;
         });
         if (!cap.hidden) args[1] *= last;
-        const { text, series, warn, labels, markers, bands, swatches } = extra[
-          key
-        ]
-          ? extra[key].run(...args)
+        const {
+          text,
+          series,
+          warn,
+          labels,
+          markers,
+          bands,
+          swatches,
+          positions,
+          highlights,
+          dial,
+          ticks,
+          table,
+          radius,
+        } = extra[key]
+          ? extra[key].run(...args, ...(key === "waveMeter" ? [recording] : []))
           : model(key, args, secret);
         out.textContent = text;
+        plot.dataset.key = key;
         plot.innerHTML = series.length
-          ? graph(series, warn, labels, markers)
+          ? graph(series, warn, labels, markers, positions, highlights)
           : "";
+        if (Number.isFinite(dial)) {
+          const direction = ((dial - 90) * Math.PI) / 180;
+          plot.insertAdjacentHTML(
+            "beforeend",
+            `<svg width="94" viewBox="0 0 100 100" role="img" aria-label="${fmt(dial)}°"><circle cx="50" cy="50" r="46" fill="#112d39"/>${range(ticks || 0, (k) => `<path stroke="white" d="M50 4v4" transform="rotate(${(k * 360) / ticks} 50 50)"/>`).join("")}<path stroke="#64ebc7" stroke-width="5" d="M50 50L${50 + 41 * Math.cos(direction)} ${50 + 41 * Math.sin(direction)}"/></svg>`,
+          );
+        }
+        if (ticks && Number.isFinite(dial)) {
+          const svg = LessonTools.tracks(table, dial, ticks, radius);
+          const face = document.createElement("div");
+          face.innerHTML = svg;
+          face.firstElementChild.style.cssText =
+            "max-width:100%;max-height:210px;height:auto";
+          const save = document.createElement("button");
+          save.textContent =
+            "SVG · " +
+            (radius ?? 35) * 2 +
+            " mm · " +
+            ticks +
+            (table ? " · " + table[Math.floor(dial / 45) % 8] : "");
+          save.onclick = () => download("Dial.svg", svg);
+          plot.append(face, save);
+        }
         if (swatches) {
           const colors = document.createElement("div");
           colors.style.display = "grid";
@@ -17113,10 +18924,15 @@ const Electronics = (() => {
         }
       } catch (e) {
         out.textContent = e.message;
-        plot.replaceChildren();
+        if (key !== "rotation" || plot.dataset.key !== key)
+          plot.replaceChildren();
       }
     }
     function load() {
+      generation++;
+      file.value = "";
+      recording = null;
+      qs("#eeWave").hidden = picker.value !== "waveMeter";
       cap.hidden = !(picker.value === "filter" || picker.value === "rc");
       unit.value = "1";
       last = previous = 1;
@@ -17131,6 +18947,7 @@ const Electronics = (() => {
         .join("");
       draw();
     }
+    NetworkTrace.mount(place);
     picker.onchange = load;
     fields.oninput = draw;
     load();
@@ -17347,7 +19164,7 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
     <p id="mutedWarning">${muted.size ? "⚠ " + tr("Отключены только в симуляции. При сборке включатся", "Muted in simulation only. Enabled in build") + " · #" + [...muted].join(", #") : ""}</p>
     ${FlowUSB.buttons(!!b.fqbn && localService())}
     ${button("settingsCopy", tr("До обновления", "Before update"))}
-    ${button("compareCode", tr("Изменения C++", "C++ diff"))}<div id="sourceIssues"></div><pre role="status" id="log">Web Serial · Chromium Desktop</pre></div>`;
+    ${button("compareCode", tr("Изменения C++", "C++ diff"))}<div id="failedVersion"></div><div id="sourceIssues"></div><pre role="status" id="log">Web Serial · Chromium Desktop</pre></div>`;
   FlashBench.ui(qs(".wiring", el));
   const bootStatus = qs("#bootStatus");
   const noBoot = tr("Запуск не подтверждён", "Boot unconfirmed");
@@ -17404,6 +19221,40 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
     );
   });
   const issue = qs("#sourceIssues");
+  function showLastFailure() {
+    const snapshot = LessonTools.failure();
+    if (!snapshot) return;
+    const name =
+      tr("Снимок ошибки", "Build failure") +
+      " · " +
+      new Date(snapshot.at).toLocaleTimeString();
+    qs("#failedVersion").innerHTML = button("inspectFailure", esc(name));
+    bind("#inspectFailure", () => {
+      const code = snapshot.source
+        .split("\n")
+        .map((line, i) => {
+          const text = esc(i + 1 + " · " + line);
+          return snapshot.lines.includes(i + 1)
+            ? "<mark>" + text + "</mark>"
+            : text;
+        })
+        .join("\n");
+      popup(
+        esc(name),
+        "<details open><summary>Flow.ino · " +
+          snapshot.lines.join(", ") +
+          "</summary><pre>" +
+          code +
+          "</pre></details><details open><summary>" +
+          tr("Схема", "Circuit") +
+          "</summary><pre>" +
+          esc(snapshot.wiring) +
+          "</pre></details>",
+      );
+      qs("#modal mark")?.scrollIntoView({ block: "center" });
+    });
+  }
+  showLastFailure();
   function diagnostics(msg) {
     const rows = [
       ...new Set(
@@ -17440,6 +19291,7 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
     if (muted.size && !confirm(qs("#mutedWarning").textContent)) return;
     btn.disabled = true;
     built.innerHTML = "";
+    const snapshot = LessonTools.capture(p, linesOfCode.join("\n"));
     const symbols = qs("#buildSymbols")?.checked;
     issue.replaceChildren();
     report(tr("Сборка…", "Compiling…"));
@@ -17523,7 +19375,11 @@ function usbPanel(el, p, versionChange, muted = new Set()) {
       });
     } catch (e) {
       report(diagnosis(e.message));
-      if (btn.isConnected) diagnostics(e.message);
+      LessonTools.failure(snapshot, e.message);
+      if (btn.isConnected) {
+        showLastFailure();
+        diagnostics(e.message);
+      }
     } finally {
       btn.disabled = false;
     }
@@ -18965,6 +20821,7 @@ function enhanceRetro(retro, draw) {
  <p>${tr("Экспортируйте запись кнопок как проверочную main.c для отдельной копии Retro. Импортируйте журнал P4 с контрольными суммами кадров.", "Export the input recording as a test main.c for a separate Retro copy. Import the P4 frame checksum log.")}</p>
  ${button("p4Test", "main.c")}<input type="file" id="p4Log" accept=".txt,.log"><output id="p4Result"></output></details></div></section>`,
   );
+  LessonTools.editor(container);
   const volume = qs("#vol"),
     light = qs("#light"),
     best = qs("#record"),
@@ -21171,6 +23028,126 @@ const FitLab = (() => {
         };
       },
     );
+    add(
+      "rib",
+      t("Отверстие и ребро", "Hole and rib"),
+      [
+        ["X", 18],
+        ["Y", 20],
+        ["Ø", 8, 1],
+        ["X · rib", 20],
+        ["W", 3, 1],
+      ],
+      ({ w, d }, m, [x, y, diameter, left, width]) => {
+        const r = diameter / 2,
+          right = left + width;
+        const hit =
+          Math.hypot(
+            x - Math.min(right, Math.max(left, x)),
+            y - Math.min(d, Math.max(0, y)),
+          ) < r;
+        const bad =
+          hit || x - r < 0 || x + r > w || y - r < 0 || y + r > d || right > w;
+        return {
+          bad,
+          boxes: [[left, 0, right, d, hit ? red : blue]],
+          circle: [x, y, r, hit ? red : green],
+          info: hit ? t("Отверстие ↔ ребро", "Hole ↔ rib") : "Ø " + diameter,
+        };
+      },
+    );
+    add(
+      "fastener",
+      t("Винт и глухая стойка", "Screw and blind standoff"),
+      [
+        ["L", 12, 1],
+        ["H", 8, 1],
+        ["Δ", 1, 0],
+        ["min", 3, 0],
+        ["gap", 1, 0],
+      ],
+      ({ w, t: wall }, m, [length, depth, reserve, bite, gap]) => {
+        const limit = wall + depth - reserve,
+          minimum = wall + bite,
+          contact = wall + depth + gap,
+          penetration = Math.max(0, length - contact);
+        const bad = length > limit || length < minimum;
+        return {
+          bad,
+          height: Math.max(length, contact + 4),
+          boxes: [
+            [0, 0, w, wall, blue],
+            [w / 2 - 4, wall, w / 2 + 4, wall + depth, gold],
+            [
+              w / 2 - 6,
+              contact,
+              w / 2 + 6,
+              contact + 4,
+              penetration ? red : green,
+            ],
+            [w / 2 - 1, 0, w / 2 + 1, length, bad ? red : green],
+          ],
+          info:
+            "L " +
+            fmt(minimum) +
+            "…" +
+            fmt(limit) +
+            " mm · " +
+            t("Проникновение ", "Penetration ") +
+            fmt(penetration) +
+            " mm",
+        };
+      },
+    );
+    add(
+      "coupon",
+      t("Пробник выреза · передняя стенка", "Front wall cutout coupon"),
+      [
+        ["X %", 100, 50, 150],
+        ["Y %", 100, 50, 150],
+        ["Z %", 100, 50, 150],
+        ["Flip", ["→", "←"]],
+      ],
+      ({ t: wall, w }, m, [kx, ky, kz, direction]) => {
+        const port = m.faces?.find(
+          (v) => v[1] === 0 && v[3] > v[0] && v[5] > v[2],
+        );
+        if (!port)
+          return {
+            bad: true,
+            info: t(
+              "Добавьте разъём на передней стенке",
+              "Add a front cutout first",
+            ),
+            boxes: board(m),
+          };
+        const x = direction === "→" ? port[0] : w - port[3];
+        const rw = ((port[3] - port[0]) * kx) / 100,
+          rh = ((port[5] - port[2]) * ky) / 100,
+          th = (wall * kz) / 100;
+        const width = rw + 10,
+          height = rh + 10;
+        return {
+          width,
+          height,
+          bad: false,
+          info:
+            "X " +
+            fmt(x) +
+            " mm · " +
+            [rw, rh, th].map(fmt).join(" × ") +
+            " mm",
+          boxes: [
+            [0, 0, width, height, blue],
+            [5, 5, 5 + rw, 5 + rh, "#0d283b"],
+          ],
+          part: {
+            add: [[0, 0, 0, width, height, th]],
+            cut: [[5, 5, 0, 5 + rw, 5 + rh, th]],
+          },
+        };
+      },
+    );
     return specs;
   };
   function board(m) {
@@ -21178,6 +23155,219 @@ const FitLab = (() => {
       [...plan(m.view), green],
       ...m.posts.map((v) => [...plan(v), gold]),
     ];
+  }
+  function adjust(part, o, scale, reflect = false, revision = "") {
+    if (
+      !Array.isArray(scale) ||
+      scale.length !== 3 ||
+      scale.some((v) => !Number.isFinite(v) || v < 0.95 || v > 1.05)
+    )
+      throw Error("95…105%");
+    if (!/^\d{0,2}$/.test(revision)) throw Error("00…99");
+    const convert = (b) => {
+      const e = b.slice();
+      if (reflect) {
+        e[0] = o.w - b[3];
+        e[3] = o.w - b[0];
+      }
+      return e;
+    };
+    const add = part.add.map(convert),
+      cut = part.cut.map(convert);
+    if (revision) {
+      // Recessed seven-segment digits on the inside rear face. Preserve at least two nozzle widths.
+      const depth = Math.min(0.5, o.t - 2 * o.nozzle);
+      if (depth < 0.25 || o.h < 18 || o.w < 34)
+        throw Error("Малая толщина или высота стенки");
+      const font = [
+        "012345",
+        "12",
+        "01643",
+        "01623",
+        "5612",
+        "05623",
+        "056234",
+        "012",
+        "0123456",
+        "012356",
+      ];
+      const strokes = [
+        [1, 8, 4, 9],
+        [4, 5, 5, 8],
+        [4, 1, 5, 4],
+        [1, 0, 4, 1],
+        [0, 1, 1, 4],
+        [0, 5, 1, 8],
+        [1, 4, 4, 5],
+      ];
+      const z = (o.h - 9) / 2;
+      for (const [digit, n] of [...revision].entries()) {
+        const x = o.w / 2 - 3 * revision.length + 6 * digit;
+        for (const i of font[n]) {
+          const [a, b, c, e] = strokes[i];
+          cut.push([
+            x + a + 0.12,
+            o.d - o.t,
+            z + b + 0.12,
+            x + c - 0.12,
+            o.d - o.t + depth,
+            z + e - 0.12,
+          ]);
+        }
+      }
+    }
+    const scaled = (b) => b.map((v, i) => v * scale[i % 3]);
+    return { add: add.map(scaled), cut: cut.map(scaled) };
+  }
+  function slice(part, plane) {
+    return ["add", "cut"].flatMap((k) =>
+      part[k]
+        .filter((b) => b[1] <= plane && b[4] > plane)
+        .map((b) => [k, b[0], b[2], b[3] - b[0], b[5] - b[2]]),
+    );
+  }
+  function tiles(o, faces) {
+    const rows = [];
+    for (let y = 0; y < o.h; y += 250)
+      for (let x = 0; x < o.w; x += 175) rows.push({ x, y });
+    return rows.map(
+      ({ x, y }) =>
+        '<section style="break-after:page">X ' +
+        x +
+        " mm · Z " +
+        y +
+        ' mm · 100%<br><svg xmlns="http://www.w3.org/2000/svg" width="185mm" height="260mm" viewBox="' +
+        [x - 5, y - 5, 185, 260].join(" ") +
+        '" stroke="black" stroke-width=".2" fill="none"><rect width="' +
+        o.w +
+        '" height="' +
+        o.h +
+        '"/>' +
+        faces
+          .map(
+            (a) =>
+              '<rect x="' +
+              a[0] +
+              '" y="' +
+              (o.h - a[5]) +
+              '" width="' +
+              (a[3] - a[0]) +
+              '" height="' +
+              (a[5] - a[2]) +
+              '"/>',
+          )
+          .join("") +
+        [x, x + 175]
+          .flatMap((u) =>
+            [y, y + 250].map(
+              (v) => '<path d="M' + (u - 3) + " " + v + 'h6m-3 -3v6"/>',
+            ),
+          )
+          .join("") +
+        '<path d="M' +
+        x +
+        " " +
+        (y + 254) +
+        'h100" stroke-width=".5"/></svg></section>',
+    );
+  }
+  function fabrication(print) {
+    const box = document.createElement("details");
+    box.id = "fabTools";
+    box.innerHTML =
+      '<summary>Корпус · печать и сечение</summary><p>Позиции сборки от крышки к основанию. Сечение по глубине от фасада в мм.</p><pre>1 · Крышка\n2 · Плата\n3 · Лоток</pre><svg viewBox="0 0 240 110" width="240"><g fill="#209888"><path d="M10 14l26 -12h110l-26 12z"/><path fill="#436499" d="M29 55l20 -10h85l-20 10z"/><path d="M10 83L36 71H146L120 83Z M10 83h110v20H10z M120 83l26 -12v20l-26 12z"/></g><g fill="currentColor"><text x="160" y="16">1</text><text x="160" y="55">2</text><text x="160" y="95">3</text></g></svg>' +
+      '<label>Y <input id="fabDepth" type="range" min="0" max="100" value="0" step=".1"></label><div id="fabSlice"></div>' +
+      ["X", "Y", "Z"]
+        .map(
+          (k) =>
+            "<label>" +
+            k +
+            ' % <input type="number" data-scale min="95" max="105" step=".01" value="100"></label>',
+        )
+        .join("") +
+      '<label><input type="checkbox" id="fabMirror"> Отразить по X (проверьте расположение разъёмов)</label>' +
+      '<label>Ревизия внутри лотка · 0–99 <input id="fabMark" type="text" maxlength="2" inputmode="numeric"></label>' +
+      "<p>Размеры указаны до общей компенсации усадки. Для раздельных поправок задайте общую усадку 0.</p>" +
+      '<output id="fabInfo"></output><button id="fabTray">Лоток ± STL</button><button id="fabLid">Крышка ± STL</button>' +
+      '<button id="fabPages">Исходный фасад A4 · метки совмещения · линия 100 мм</button>';
+    qs("#fitLab").after(box);
+    const plane = qs("#fabDepth");
+    let opts, m;
+    function render() {
+      const tray = qs("#fabTray"),
+        lid = qs("#fabLid"),
+        output = qs("#fabInfo");
+      tray.disabled = lid.disabled = true;
+      qs("#fabPages").disabled = !m;
+      qs("#fabSlice").replaceChildren();
+      if (!m) {
+        output.textContent = "—";
+        return;
+      }
+      try {
+        const factors = all("[data-scale]", box).map(
+          (i) => i.valueAsNumber / 100,
+        );
+        const mirror = qs("#fabMirror").checked;
+        const part = adjust(
+          m.base,
+          opts,
+          factors,
+          mirror,
+          qs("#fabMark").value,
+        );
+        const cover = adjust(m.cover, opts, factors, mirror);
+        const w = opts.w * factors[0],
+          d = opts.d * factors[1],
+          h = opts.h * factors[2];
+        plane.max = d;
+        const y = +plane.value;
+        qs("#fabSlice").innerHTML =
+          '<svg viewBox="0 0 ' +
+          w +
+          " " +
+          h +
+          '" style="width:100%;max-height:180px;background:#133044">' +
+          slice(part, y)
+            .map(
+              ([k, x, z, width, height]) =>
+                '<rect fill="' +
+                (k === "add" ? "#ffba73" : "#133044") +
+                '" x="' +
+                x +
+                '" y="' +
+                (h - z - height) +
+                '" width="' +
+                width +
+                '" height="' +
+                height +
+                '"/>',
+            )
+            .join("") +
+          "</svg>";
+        output.textContent =
+          [w, d, h].map((n) => n.toFixed(2)).join(" × ") +
+          " mm · Y " +
+          y.toFixed(2);
+        tray.onclick = print(part, "Tray-adjusted.stl");
+        lid.onclick = print(cover, "Lid-adjusted.stl");
+        tray.disabled = lid.disabled = false;
+      } catch (err) {
+        output.textContent = err.message;
+      }
+    }
+    box.oninput = render;
+    qs("#fabPages").onclick = () =>
+      download(
+        "Panel-A4.html",
+        '<!doctype html><meta charset="utf-8"><style>@page{size:A4;margin:9mm}body{margin:0;font:10pt sans-serif}</style>' +
+          tiles(opts, m.faces).join(""),
+      );
+    return (o, model) => {
+      opts = o;
+      m = model;
+      render();
+    };
   }
   function mount(print) {
     const cases = sources(tr);
@@ -21191,6 +23381,7 @@ const FitLab = (() => {
     <div class="dual" id="fitInputs"></div><canvas id="fitDiagram" width="520" height="250"></canvas><output id="fitStatus"></output>
     ${button("fitPart", tr("Отдельная деталь STL", "Separate part STL"))}</details>`,
     );
+    const fabricationPreview = fabrication(print);
     const picker = qs("#fitTopic"),
       box = qs("#fitInputs"),
       out = qs("#fitStatus"),
@@ -21223,6 +23414,7 @@ const FitLab = (() => {
           bad,
           info,
           line,
+          circle,
           part,
         } = spec.run(o, m, values);
         const k = Math.min(480 / width, 220 / height),
@@ -21234,6 +23426,14 @@ const FitLab = (() => {
         for (const [x, y, u, v, col] of boxes) {
           c.fillStyle = col;
           c.fillRect(dx + x * k, dy - v * k, (u - x) * k, (v - y) * k);
+        }
+        if (circle) {
+          const [x, y, r, color] = circle;
+          c.beginPath();
+          c.arc(dx + x * k, dy - y * k, r * k, 0, 2 * Math.PI);
+          c.strokeStyle = color;
+          c.lineWidth = 3;
+          c.stroke();
         }
         if (line) {
           const [x, y, u, v] = line;
@@ -21267,12 +23467,13 @@ const FitLab = (() => {
     box.oninput = show;
     load();
     return (opts, model) => {
+      fabricationPreview(opts, model);
       o = opts;
       m = model;
       show();
     };
   }
-  return { sources, mount };
+  return { sources, mount, adjust, slice, tiles };
 })();
 if (typeof module !== "undefined") module.exports = FitLab;
 
@@ -24225,7 +26426,7 @@ function renderFlight(action) {
     fetch("/fpv.html", {
       signal: request.signal,
       redirect: "error",
-      integrity: "sha256-7I5XE5tvF4h78ysD9FoxVfWRFHano6bmplPw4EET70s=",
+      integrity: "sha256-UTpWJGxt28JYhErv1UiiA4/Q2BJ2EIUHmbbOHhhN7xg=",
     })
       .then((r) => {
         if (!r.ok) throw Error(r.status);

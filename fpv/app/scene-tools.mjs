@@ -187,3 +187,109 @@ export function tramCourse(long = false) {
     objects,
   };
 }
+
+// A copied fragment frequently shares the endpoint of the previous section.
+export function spliceBoundary(points, incoming) {
+  const a = points.at(-1),
+    b = incoming[0];
+  return a && b && a.every((v, i) => v === b[i]) ? incoming.slice(1) : incoming;
+}
+export function restoreGroup(history, points, props, layers, gateInfo) {
+  const [gates, objects, info, oldLayers] = history.pop();
+  layers.splice(0, layers.length, ...oldLayers);
+  gates.forEach((g, i) => gateInfo.set(g, info[i]));
+  points.splice(0, points.length, ...gates);
+  props.splice(0, props.length, ...objects);
+}
+export function arch(x, z, width, material = "wall") {
+  if (
+    ![x, z, width].every(Number.isFinite) ||
+    width < 2 ||
+    width > 40 ||
+    Math.abs(x) + width / 2 + 1 > 50 ||
+    Math.abs(z) > 49
+  )
+    throw Error("Арка должна помещаться в пределах ±50 м");
+  if (!["wall", "block", "crate"].includes(material)) throw Error("Материал");
+  return [
+    [material, x - width / 2 - 0.5, z, 1, 1, 6, 0],
+    [material, x + width / 2 + 0.5, z, 1, 1, 6, 0],
+    ["bridge", x, z, width + 2, 1, 1, 6],
+  ];
+}
+export function outside(p) {
+  const [, x, z, w, d] = p,
+    angle = p[8] || 0,
+    c = Math.abs(Math.cos(angle)),
+    s = Math.abs(Math.sin(angle));
+  return (
+    Math.abs(x) + (c * w + s * d) / 2 > 50 ||
+    Math.abs(z) + (s * w + c * d) / 2 > 50
+  );
+}
+export function planSVG(points, props) {
+  const h = 130 + props.length * 5;
+  const outline = props
+    .map(
+      ([kind, x, z, w, d, , , , angle = 0], i) =>
+        '<g transform="translate(' +
+        (60 + x) +
+        " " +
+        (60 + z) +
+        ')"><rect fill="#e4ecf3" stroke="#334455" stroke-width=".2" transform="rotate(' +
+        (-angle * 180) / Math.PI +
+        ')" x="' +
+        -w / 2 +
+        '" y="' +
+        -d / 2 +
+        '" width="' +
+        w +
+        '" height="' +
+        d +
+        '"/><text fill="#112233">' +
+        (i + 1) +
+        "</text></g>",
+    )
+    .join("");
+  const list = props
+    .map(
+      ([key, x, z], i) =>
+        '<text x="6" y="' +
+        (127 + i * 5) +
+        '">' +
+        (i + 1) +
+        " · " +
+        String(key).replace(/[^A-Za-z0-9]/g, "") +
+        " · X " +
+        x.toFixed(2) +
+        " Z " +
+        z.toFixed(2) +
+        "</text>",
+    )
+    .join("");
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 ' +
+    h +
+    '" width="180mm" height="' +
+    h * 1.5 +
+    'mm" font-family="sans-serif" font-size="3"><rect width="100%" height="100%" fill="white"/><rect x="10" y="10" width="100" height="100" stroke-width=".2" stroke="#8295aa" fill="none"/>' +
+    outline +
+    '<polyline stroke="#008d77" stroke-width=".5" fill="none" points="' +
+    points.map(([x, , z]) => [x + 60, z + 60].join(",")).join(" ") +
+    '"/>' +
+    points
+      .map(
+        ([x, , z], i) =>
+          '<text fill="#9a2a05" x="' +
+          (x + 60) +
+          '" y="' +
+          (z + 60) +
+          '">G' +
+          (i + 1) +
+          "</text>",
+      )
+      .join("") +
+    list +
+    "</svg>"
+  );
+}

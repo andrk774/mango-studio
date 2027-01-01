@@ -80,3 +80,129 @@ missedSteps(gaps, 1.2, 10, 1 / 120);
 assert(technicalStop(gaps, 1 / 120));
 
 assert.match(lapText(a, []), /mWh\/m · ▰/);
+import {
+  spliceBoundary,
+  restoreGroup,
+  transform as changeGroup,
+} from "../fpv/app/scene-tools.mjs";
+import { markWindow, practice } from "../fpv/app/sectors.mjs";
+const section = [
+  [1, 3, 1],
+  [2, 3, 2],
+];
+assert.deepEqual(
+  spliceBoundary(section, [
+    [2, 3, 2],
+    [3, 3, 3],
+  ]),
+  [[3, 3, 3]],
+);
+const metadata = new Map(),
+  props = [["box", 1, 3, 2, 2, 2, 1, null, 0.3]],
+  layers = [{ locked: false }];
+const before = structuredClone([
+  section,
+  props,
+  [{ angle: 1 }, { angle: 2 }],
+  layers,
+]);
+changeGroup([...section, ...props], [0, 0], [1, 1], 90);
+restoreGroup([structuredClone(before)], section, props, layers, metadata);
+assert.deepEqual(
+  [section, props, section.map((g) => metadata.get(g)), layers],
+  before,
+);
+const marks = [
+  { at: 1, text: "1" },
+  { at: 2, text: "2" },
+  { at: 2, text: "3" },
+];
+for (const t of [2.1, 1, 2.1])
+  assert.equal(
+    markWindow(marks, t)
+      .map((m) => m.text)
+      .join(""),
+    t === 1 ? "1" : "123",
+  );
+assert.equal(
+  compare(a, {
+    ...a,
+    course: { ...a.course, points: a.course.points.slice().reverse() },
+  }),
+  null,
+);
+assert(Math.abs(compare(a, b).rows[2].cumulative + 0.1) < 1e-8);
+assert.equal(
+  practice([
+    { ...a, time: 3 },
+    { ...a, time: 1, splits: [1] },
+  ]).count,
+  1,
+);
+const series = [4, 4, 5, 4, 4, 3, 4, 3, 3, 6].map((time, stamp) => ({
+  ...a,
+  time,
+  stamp,
+}));
+assert.deepEqual(practice(series).trend, [1, 3]);
+assert.equal(practice(series).chosen.time, 4);
+import { changesAtGates, exclusions, referee } from "../fpv/app/sectors.mjs";
+import { arch, outside, planSVG } from "../fpv/app/scene-tools.mjs";
+const archSet = arch(1, 2, 12);
+assert.equal(archSet[1][1] - 1, 1 - archSet[0][1]);
+assert.equal(outside(archSet[0]), false);
+assert.equal(outside(["wall", 48, 1, 2, 9, 1, 0, null, Math.PI / 2]), true);
+assert.throws(() => arch(50, 10, 8));
+const drawing = planSVG(
+  [
+    [0, 1, 2],
+    [8, 4, 9],
+  ],
+  archSet,
+);
+assert.match(drawing, /3 · bridge · X 1.00 Z 2.00/);
+assert.match(drawing, /G2/);
+assert.deepEqual(
+  changesAtGates(a, [flight([0.9, 2.1, 2.9]), flight([1.1, 1.9, 2.95])]),
+  [0, 2, 1],
+);
+assert.equal(referee(12, [0.5, 0.25]).total, 12.75);
+assert.throws(() => referee(12, [-3]));
+assert.equal(
+  exclusions({ ...a, win: false, time: 2.6, splits: [1, 2] })[0].kind,
+  "сектор не завершён",
+);
+assert.equal(exclusions({ ...a, gaps: [[1.1, 1.25]] })[0].a, 1.1);
+import { blindTracks, replaceScene } from "../fpv/app/journal.mjs";
+const blind = blindTracks(
+  [
+    { ...a, time: 3 },
+    { ...b, time: 4 },
+  ],
+  () => 0,
+);
+assert.equal(blind.paths.length, 2);
+assert(!JSON.stringify(blind).includes("time"));
+assert.deepEqual(
+  blind.choose(0).map((r) => [r.attempt, r.selected, r.time]),
+  [
+    [2, true, 4],
+    [1, false, 3],
+  ],
+);
+const one = { name: "Intro", objects: [1] },
+  two = { name: "Intro", objects: [2] };
+const next = replaceScene([one, two], 1, { name: "Intro", objects: [3] });
+assert.deepEqual(
+  next.map((v) => v.objects),
+  [[1], [3]],
+);
+assert.deepEqual(two.objects, [2]);
+import {protocolTime} from "../fpv/app/sectors.mjs";
+import {protocolCSV} from "../fpv/app/arena-rules.mjs";
+const pilot={id:"pilot-1",time:12.3456,name:"One",phase:"final",splits:[6,12],end:"finish"};
+const decision={event:"cup",pilot:pilot.id,phase:"final",base:12346,penaltyMs:125};
+const ledger=[decision,{...decision,penaltyMs:1000},{...decision,phase:"qualification"},{...decision,event:"second"},{...decision,pilot:"pilot-2"}];
+const judged=protocolTime(pilot,"cup",ledger);
+assert.deepEqual(judged,{clean:12.346,penalty:1.125,total:13.471});
+assert.ok(protocolCSV([pilot],[],"cup",ledger).includes('"One",12.346,"finish","6.000 12.000",1.125,13.471'));

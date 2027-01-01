@@ -195,3 +195,16 @@
 #bbReport {
   max-height: 390px;
 }
+
+.eng :is(pre, label, output, [role=status]), #lampHint, .info pre {
+  max-width:100%;
+  min-width:0;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.eng :is(select,input,button,svg), .info textarea {max-width:100%;min-width:0}
+#world #wires path[data-wire] { stroke-width: 3.6; }
+#world #wires text { fill:var(--ink); paint-order:stroke; stroke:var(--card); stroke-width:2.5; }
+#world .brick.mutedNode { opacity:.86; border-style:dashed; }
+#world .brick small { color:var(--ink); }
+#traceRead, #trendLine { white-space: pre-wrap; max-width: 100%; overflow-wrap: anywhere; }

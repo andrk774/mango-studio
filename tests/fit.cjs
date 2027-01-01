@@ -52,3 +52,28 @@ assert(
     run("insert", "ST7789", 2).part.cut[0][0],
 );
 console.log("Mechanical fit · 10 models OK");
+assert(run("rib", 18, 10, 8, 20, 3).bad);
+assert(!run("rib", 10, 10, 8, 20, 3).bad);
+assert.match(run("fastener", 13, 8, 1, 2, 1).info, /2 mm$/);
+assert.match(run("fastener", 9, 8, 1, 2, 1).info, /4…9 mm/);
+assert.deepEqual(run("coupon", 100, 100, 100, "→").part.cut, [
+  [5, 5, 0, 17, 9, 2],
+]);
+assert.deepEqual(run("coupon", 150, 100, 100, "→").part.cut, [
+  [5, 5, 0, 23, 9, 2],
+]);
+const asymmetric = { ...model, faces: [[12, 0, 8, 24, 2, 12]] };
+assert.match(
+  fit.coupon.run(opts, asymmetric, [100, 100, 100, "←"]).info,
+  /X 76 mm/,
+);
+const {adjust,slice,tiles}=require('../studio/fitLab')
+const part={add:[[0,0,0,100,60,28]],cut:[[12,0,5,22,2,14]]}
+const adjusted=adjust(part,{...opts,nozzle:.4},[1.02,1,1],true,'07')
+assert.deepEqual(adjusted.add[0],[0,0,0,102,60,28])
+assert.equal(adjusted.cut[0][0],78*1.02)
+assert.equal(slice(adjusted,0).length,2)
+assert.equal(slice(adjusted,10).length,1)
+assert(slice(adjusted,58.2).length>4)
+assert.equal(tiles({...opts,w:260,h:280},part.cut).length,4)
+assert(tiles({...opts,w:260,h:280},part.cut).every(s=>s.includes('h100')))

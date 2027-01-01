@@ -156,7 +156,18 @@ try {
         p.send({ type: "input", sticks: [0, -1, 0, 0] });
     return m.players.every((p) => p.end);
   });
-  assert.equal((await first.next("results")).category, "Sprint");
+  const result = await first.next("results");
+  assert.equal(result.category, "Sprint");
+  const { protocolTime } = await import("../fpv/app/sectors.mjs");
+  for (const pilot of result.players) {
+    const recording = result.replays[0].players.find((r) => r.id === pilot.id);
+    assert.equal(recording.event, result.event);
+    assert.equal(recording.phase, pilot.phase);
+    const base = Math.round(pilot.time * 1000);
+    const ledger = [{ pilot: pilot.id, base, penaltyMs: 250,
+      phase: pilot.phase, event: result.event }];
+    assert.equal(protocolTime(recording, result.event, ledger).total, (base+250)/1000);
+  }
   assert.deepEqual(
     JSON.parse(await fetch("/scores.json")).pilots.map((p) => p.category),
     ["Sprint", "Sprint"],

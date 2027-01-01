@@ -382,7 +382,12 @@ function renderGraph(action) {
           instruction07("Открыть JSON", "Open JSON"),
         ) +
         cmd("export", "Download", "JSON") +
-        cmd("workspaceCopy", "Download", "Workspace", instruction07("Обезличенная схема", "Review copy")) +
+        cmd(
+          "workspaceCopy",
+          "Download",
+          "Workspace",
+          instruction07("Обезличенная схема", "Review copy"),
+        ) +
         cmd("assist", "Sparkles", instruction07("Помощник", "Assistant")) +
         cmd(
           "addBlock",
@@ -559,7 +564,10 @@ function renderGraph(action) {
   });
   bind("#workspaceCopy", () => {
     try {
-      download("Flow-Review.json", JSON.stringify(workspaceCircuit(p), null, 2));
+      download(
+        "Flow-Review.json",
+        JSON.stringify(workspaceCircuit(p), null, 2),
+      );
     } catch (e) {
       toast(e.message);
     }
@@ -636,7 +644,7 @@ function renderGraph(action) {
     <label>${tr("Лист", "Sheet")}<select id="sheetView"><option value="0">${tr("Все", "All")}</option>${[...new Set(p.nodes.map((n) => n.sheet ?? 1))].map((i) => `<option value="${i}" ${i === sheet ? "selected" : ""}>${i}</option>`).join("")}</select></label></div>
     <p>${tr("Shift и рамка или выбор по номерам. Стрелки сдвигают блоки. Отключение действует только в симуляторе.", "Shift and drag a box or select IDs. Arrow keys move blocks. Muting applies to simulation only.")}</p>
     <div class="wrap">${p.nodes.map((n) => `<label><input type="checkbox" data-pick="${n.id}" ${selectedIds().has(n.id) ? "checked" : ""}>#${n.id} ${blockName(n.type)}</label>`).join("")}</div>
-    <div class="wrap">${button("groupMove", tr("Выделить", "Select"))}${button("boxPick", tr("Рамка", "Box select"))}${button("copyPart", tr("Копировать", "Copy"))}${clip ? button("pastePart", tr("Вставить", "Paste")) : ""}${button("alignFlow", tr("Выровнять", "Align"))}${button("svgFlow", "SVG")}
+    <div class="wrap">${button("groupMove", tr("Выделить", "Select"))}${button("boxPick", tr("Рамка", "Box select"))}${button("copyPart", tr("Копировать", "Copy"))}${clip ? button("pastePart", tr("Вставить", "Paste")) : ""}${button("alignFlow", tr("Выровнять", "Align"))}${button("svgFlow", "SVG")}${button("reliefExport", tr("Рельеф SVG","Relief SVG"))}
     ${button("muteFlow", tr("Отключить ветвь", "Mute branch"))}${button("resumeFlow", tr("Включить всё", "Unmute all"))}</div>
     <div class="wrap">${button("projectFlow", tr("Второй экран с указкой", "Second screen with pointer"))}
     <input id="groupName" maxlength="32" placeholder="${tr("Имя группы", "Group name")}">${button("saveGroup", tr("Сгруппировать", "Group"))}</div>
@@ -750,6 +758,7 @@ function renderGraph(action) {
       muted.clear();
       reset();
     });
+    bind("#reliefExport",()=>download("Flow-relief.svg",LessonTools.relief(p)));
     bind("#svgFlow", () => download("Flow.svg", E.svg(p)));
     for (const b of all("[data-jump]"))
       b.onclick = () => {
@@ -1121,6 +1130,18 @@ function renderGraph(action) {
             );
         }),
     );
+    let pointerMode;
+    space.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (pointerMode && event.pointerType !== pointerMode && wire !== null) {
+          wire = null;
+          mark();
+        }
+        pointerMode = event.pointerType;
+      },
+      true,
+    );
     space.onpointerdown = (e) => {
       if (e.target.closest("button,[data-cut]") || drag) return;
       const el = e.target.closest(".brick"),
@@ -1371,7 +1392,45 @@ function renderGraph(action) {
      )
      .join("")}
    ${p.nodes.map((a) => (["button", "touch", "expander"].includes(a.type) ? `<button class="trial" data-test="${a.id}">${sym("Play")} #${a.id} · ${tr("Нажать", "Press")}</button>` : E.limits(p, a) && a.type !== "hour" ? `<label>#${a.id} · ${blockName(a.type)} <input type="range" data-level="${a.id}" min="${E.limits(p, a)[0]}" max="${E.limits(p, a)[1]}" value="${mem[a.id]?.level ?? mem[a.id]?.y ?? 0}"></label>` : "")).join("")}<p id="readings"></p>`;
-    if (n) wireNodeFields(n, p, commit, focusNode, fit);
+    if (n) {
+      wireNodeFields(n, p, commit, focusNode, fit);
+      const actions = document.createElement("div");
+      actions.className = "wrap";
+      const action = (label, callback) => {
+        const b = document.createElement("button");
+        b.textContent = label;
+        b.onclick = callback;
+        actions.append(b);
+      };
+      for (const id of new Set(
+        p.edges.filter((e) => e[0] === n.id).map((e) => e[1]),
+      ))
+        action("→ #" + id + " · " + blockName(find(id).type), () => {
+          if (leaveSource()) { branch=null; focusNode(id); }
+        });
+      for (const step of [-1, 1]) {
+        const target = (n.sheet ?? 1) + step;
+        if (target >= 1 && target <= 16)
+          action(tr("На лист ", "To sheet ") + target, () => {
+            if (!leaveSource()) return;
+            commit(() => {
+              n.sheet = target;
+            });
+            focusNode(n.id);
+          });
+      }
+      const glossary = LessonTools.glossary(p.nodes);
+      if (glossary)
+        actions.insertAdjacentHTML(
+          "beforeend",
+          "<details><summary>" +
+            tr("Словарь", "Terms") +
+            "</summary><pre>" +
+            esc(glossary) +
+            "</pre></details>",
+        );
+      side.prepend(actions);
+    }
     qs("#debounce").onchange = (e) => {
       debounce = e.target.checked;
       tick();
@@ -1474,7 +1533,7 @@ function renderGraph(action) {
                 "Block missing from this circuit · #",
               ) + id,
             );
-          if (leaveSource()) focusNode(id);
+          if (leaveSource()) { branch=null; focusNode(id); }
         };
     for (const el of all("[data-drop]"))
       el.onchange = () => {
@@ -1617,6 +1676,14 @@ function renderGraph(action) {
       sourceEditor(viewport, liveCode, (code) => {
         try {
           const nextGraph = Graph.sync(p, code);
+          const preview = LessonTools.changes(liveCode, code);
+          if (
+            preview &&
+            !confirm(
+              tr("Изменения параметров", "Parameter changes") + "\n" + preview,
+            )
+          )
+            return;
           commit(() => {
             p = nextGraph;
           }, true);
@@ -1625,6 +1692,69 @@ function renderGraph(action) {
         }
       });
       const edit = qs(".editor textarea", viewport);
+      const explanation = document.createElement("details");
+      explanation.innerHTML =
+        '<summary>Разбор скетча</summary><label><input type="checkbox" checked> Только выбранный блок</label><pre></pre>';
+      const lesson = LessonTools.explanation(Graph, p);
+      const guide = document.createElement("details");
+      guide.innerHTML = "<summary>Алгоритм и библиотеки</summary><pre></pre>";
+      guide.querySelector("pre").textContent =
+        lesson.lines.join("\n") +
+        "\n\n" +
+        [...lesson.usage]
+          .map(([file, ids]) => file + " · #" + ids.join(", #"))
+          .join("\n");
+      viewport.prepend(explanation, guide);
+const notebook=document.createElement("details");
+      notebook.innerHTML='<summary>Тетрадь прогноза</summary><p>Выберите строку записи и предскажите значение после неё. Выполняется один шаг модели Flow с текущими входами, без запуска скетча на устройстве.</p><label>Присваивание в loop<select id="lineStudy"></select></label><label>Прогноз<input type="number" step="any" id="lineForecast" required></label><button type="button" id="lineStep">Проверить шаг</button><p role="status"></p>';
+      const selectLine=notebook.querySelector("select");
+      let loop=false;
+      liveCode.split("\n").forEach((row,i)=>{
+        if(row.startsWith("void loop"))loop=true;
+        if(!loop)return;
+        const writes=[...row.matchAll(/\bv(\d+)\s*=(?!=)/g)];
+        if(writes.length!==1||!find(+writes[0][1]))return;
+        const option=new Option((i+1)+" · "+row.trim(),writes[0][1]);
+        option.selected=Number(option.value)===selected;
+        selectLine.add(option);
+      });
+      notebook.querySelector("button").onclick=()=>{
+        const result=notebook.querySelector('[role=status]');
+        const guess=notebook.querySelector("input").valueAsNumber;
+        if(!Number.isFinite(guess)||edit.value!==liveCode){
+          result.textContent="Введите прогноз и примените изменения кода.";return;
+        }
+        const snapshot=structuredClone(mem),id=selectLine.value;
+        Graph.run(p,snapshot,performance.now()-started,{muted,debounce});
+        const actual=Number(snapshot[id].y);
+        result.textContent="v"+id+" · прогноз "+guess+" · результат шага "+actual+" · "+(actual===guess?"совпало":"проверьте условие");
+      };
+      if(selectLine.options.length)viewport.prepend(notebook);
+
+      function explain() {
+        const body = explanation.querySelector("pre");
+        body.replaceChildren();
+        for (const info of LessonTools.notes(
+          liveCode,
+          map,
+          selected,
+          explanation.querySelector("input").checked,
+        )) {
+          const line = document.createElement(info.mark ? "mark" : "span");
+          line.textContent =
+            info.number +
+            " · " +
+            info.stage +
+            " · " +
+            info.mark +
+            " · " +
+            info.row +
+            "\n";
+          body.append(line);
+        }
+      }
+      explanation.onchange = explain;
+      explain();
       function pointToBlock() {
         const lineIndex =
           edit.value.slice(0, edit.selectionStart).split("\n").length - 1;
@@ -1636,6 +1766,7 @@ function renderGraph(action) {
         if (find(id) && id !== selected) {
           selected = id;
           picked.clear();
+          explain();
           inspect();
         }
       }
@@ -1882,10 +2013,10 @@ function workspaceCircuit(p) {
       const { samples, out } = Engineering.simulate(p, csv);
       const expected = {};
       for (const id of out) {
-        const values = samples.map(row => row.values[id]);
+        const values = samples.map((row) => row.values[id]);
         if (values.every(Number.isFinite)) expected[id] = values;
       }
-      vectors[mode] = {csv, expected};
+      vectors[mode] = { csv, expected };
     }
   }
   const loc = [];
@@ -1893,7 +2024,9 @@ function workspaceCircuit(p) {
   const profiles = Object.entries(Graph.boards).map(([key, b]) => ({
     board: key,
     label: b.label,
-    allowed: Object.fromEntries(p.nodes.map(n => [n.type,Graph.options(b,n.type)])),
+    allowed: Object.fromEntries(
+      p.nodes.map((n) => [n.type, Graph.options(b, n.type)]),
+    ),
   }));
   return {
     format: "mango-flow-review-1",
@@ -1901,7 +2034,7 @@ function workspaceCircuit(p) {
     revision: Graph.programId(p),
     board: p.board,
     profiles,
-    nodes: p.nodes.map(n => ({
+    nodes: p.nodes.map((n) => ({
       id: n.id,
       type: n.type,
       unit: units.get(n.id) || "",
@@ -1909,7 +2042,9 @@ function workspaceCircuit(p) {
       parameter: Number.isFinite(n.value) ? n.value : null,
       physical: Graph.def[n.type][1] !== 1,
     })),
-    edges: p.edges.map(([from,to,slot]) => [from,to,slot]),
-    lines: Object.fromEntries(loc.flatMap((id,i)=>Number.isSafeInteger(id)?[[i+1,id]]:[])),
+    edges: p.edges.map(([from, to, slot]) => [from, to, slot]),
+    lines: Object.fromEntries(
+      loc.flatMap((id, i) => (Number.isSafeInteger(id) ? [[i + 1, id]] : [])),
+    ),
   };
 }

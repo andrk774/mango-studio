@@ -1,4 +1,5 @@
 {
+  "Штраф, с · только для подтверждённого решения": "Penalty in seconds · confirmed decisions only",
   "JSON · без голоса": "JSON without voice",
   "Диагностика осей": "Axis diagnostics",
   "Канал": "Channel",
@@ -492,5 +493,25 @@
   "Тренировочная камера": "Training camera",
   "Убрать план": "Remove floor plan",
   "Ученик согласен": "Student consents",
-  "Шаг ворот, м": "Gate spacing, m"
+  "Шаг ворот, м": "Gate spacing, m",
+  "Арка по X, м · две стойки и перекладина": "Arch width, m · two posts and a beam",
+  "Без декораций в редакторе": "Hide scenery in the editor",
+  "Блоки": "Blocks",
+  "Вставить в центре обзора": "Insert at view centre",
+  "День и вечер": "Day and evening",
+  "За границей ±50 м": "Outside ±50 m",
+  "Запомнить вид": "Save viewpoint",
+  "Интервалы и начисления": "Intervals and adjustments",
+  "К центру": "Recenter",
+  "Контейнеры": "Containers",
+  "Обзор сцены": "Scene overview",
+  "Остановить": "Stop",
+  "План и перечень SVG": "SVG plan and index",
+  "Показать по порядку": "Play in sequence",
+  "Стены": "Walls",
+  "Стойки": "Posts",
+  "Штрафы, с через пробел · пробный расчёт без изменения протокола": "Penalties in seconds, separated by spaces · preview only",
+  "Вернуться в журнал": "Back to log",
+  "Выберите траекторию сверху. После выбора откроются номера записей и время.": "Choose a top-down flight path to reveal attempt numbers and times.",
+  "Оценить траектории": "Assess trajectories"
 }

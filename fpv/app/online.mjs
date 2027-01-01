@@ -686,7 +686,7 @@ export function online(hooks) {
   }
   menu();
 }
-function reviews() {
+export function reviews() {
   const saved = read("reviews07", []);
   return Array.isArray(saved)
     ? saved.filter((x) => typeof x?.description === "string").slice(0, 100)
@@ -710,7 +710,7 @@ export function judge(players, summary, back) {
             "</option>",
         )
         .join("") +
-      '</select></label><label>Момент, с<input id="incident" type="number" value="0" min="0" step="0.01"></label><label>Решение<select id="ruling"><option>На рассмотрении</option><option>Подтверждено</option><option>Назначен повтор</option><option>Отклонено</option></select></label><label>Пояснение<input id="reason" maxlength="180"></label><button id="addDecision">Приложить решение</button><p id="history" style="white-space:pre-line"></p><button id="back">Вернуться</button>',
+      '</select></label><label>Момент, с<input id="incident" type="number" value="0" min="0" step="0.01"></label><label>Решение<select id="ruling"><option>На рассмотрении</option><option>Подтверждено</option><option>Назначен повтор</option><option>Отклонено</option></select></label><label>Штраф, с · только для подтверждённого решения<input id="penaltySec" type="number" min="0" max="3600" value="0" step="0.001"></label><label>Пояснение<input id="reason" maxlength="180"></label><button id="addDecision">Приложить решение</button><p id="history" style="white-space:pre-line"></p><button id="back">Вернуться</button>',
     null,
     back,
   );
@@ -725,6 +725,9 @@ export function judge(players, summary, back) {
     const p = players[+$("#disputed").value],
       t = $("#incident").valueAsNumber,
       text = $("#reason").value.trim();
+    const value=$("#penaltySec").valueAsNumber, penaltyMs=Math.round(value*1000);
+    if(!$("#penaltySec").validity.valid||!Number.isFinite(value)|| (value>0&&$("#ruling").selectedIndex!==1))
+      return $("#history").textContent="Для штрафа подтвердите решение и задайте 0–3600 с с точностью до миллисекунды.";
     if (!(t >= 0 && t <= p.time) || !text)
       return ($("#history").textContent =
         "Укажите момент в пределах заезда и пояснение.");
@@ -745,9 +748,10 @@ export function judge(players, summary, back) {
     if (
       write(
         "reviews07",
-        [{ event: summary.event, description }, ...reviews()].slice(0, 100),
+        [{event:summary.event,pilot:p.id,phase:p.phase,base:Math.round(p.time*1000),penaltyMs,description:description+" · +"+(penaltyMs/1000).toFixed(3)+" с"}, ...reviews()].slice(0, 100),
       )
-    )
-      update();
+    ){
+      $("#penaltySec").value="0"; $("#reason").value=""; update();
+    }
   };
 }

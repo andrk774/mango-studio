@@ -855,7 +855,7 @@ const Graph = (() => {
       "MANGO FLOW 2 " + p.board + " " + revision.toString(16).padStart(8, "0")
     );
   }
-  function compile(p, sourceMap) {
+  function compile(p, sourceMap, usage) {
     const { order, links } = validate(p);
     const physical = new Set([
       "ds",
@@ -898,8 +898,22 @@ const Graph = (() => {
       globals = [],
       setup = ["Serial.begin(115200);"],
       loop = [];
+    if (usage) {
+      usage.clear();
+      usage.set(
+        "Arduino.h",
+        p.nodes.map((n) => n.id),
+      );
+    }
+    const requireHeader = (header, id) => {
+      includes.add(header);
+      if (usage) {
+        if (!usage.has(header)) usage.set(header, []);
+        usage.get(header).push(id);
+      }
+    };
     if (p.nodes.some((n) => n.type in bus)) {
-      includes.add("Wire.h");
+      for (const n of p.nodes) if (n.type in bus) requireHeader("Wire.h", n.id);
       setup.push(p.board === "s3" ? "Wire.begin(16,17);" : "Wire.begin();");
     }
     const mcpOut = p.nodes.filter((n) => n.type === "expOut");
@@ -1084,8 +1098,8 @@ const Graph = (() => {
           `{ bool level=digitalRead(${pin}); ${y}=(!${s}A && level) ? (digitalRead(${pins[1]}) ? 1 : -1) : 0; ${s}A=level; }`,
         );
       } else if (t === "ds") {
-        includes.add("OneWire.h");
-        includes.add("DallasTemperature.h");
+        requireHeader("OneWire.h", n.id);
+        requireHeader("DallasTemperature.h", n.id);
         g(
           `OneWire ${s}Wire(${pin}); DallasTemperature ${s}(&${s}Wire); uint32_t ${s}T;`,
         );
@@ -1158,7 +1172,7 @@ const Graph = (() => {
         emit(s + "Prev=!!" + a + ";");
       } else if (t === "dht" || t === "humidity" || t === "pressure") {
         const bmp = t === "pressure";
-        includes.add(bmp ? "Adafruit_BME280.h" : "DHT.h");
+        requireHeader(bmp ? "Adafruit_BME280.h" : "DHT.h", n.id);
         g(
           (bmp ? "Adafruit_BME280 " + s : "DHT " + s + "(" + pin + ",DHT22)") +
             "; uint32_t " +
@@ -1179,7 +1193,7 @@ const Graph = (() => {
           `if(now-${s}T>=2200){${s}T=now;float f=${s}.${sample};if(isfinite(f)){${y}=${t === "dht" ? "(long)f" : "max(0L,(long)f)"};${sampled}}}`,
         );
       } else if (t === "touch") {
-        includes.add("Adafruit_FT6206.h");
+        requireHeader("Adafruit_FT6206.h", n.id);
         g("Adafruit_FT6206 " + s + ";");
         add("if(!" + s + ".begin()) while(true) delay(1000);");
         emit(y + " = " + s + ".touched();");
@@ -1199,7 +1213,7 @@ const Graph = (() => {
           add("ledcAttach(" + pin + ",50,14);");
           emit(`ledcWrite(${pin}, map(${a}?${k}:0,0,180,819,1638));`);
         } else {
-          includes.add("Servo.h");
+          requireHeader("Servo.h", n.id);
           g("Servo " + s + ";");
           add(s + ".attach(" + pin + ",1000,2000);");
           emit(s + ".write(" + a + "?" + k + ":0);");
@@ -1220,7 +1234,7 @@ const Graph = (() => {
         );
         emit(`  } }`);
       } else if (t === "pixels") {
-        includes.add("Adafruit_NeoPixel.h");
+        requireHeader("Adafruit_NeoPixel.h", n.id);
         g(
           `Adafruit_NeoPixel ${s}(${k},${pin},NEO_GRB+NEO_KHZ800); long ${s}Last=-1;`,
         );
@@ -1230,8 +1244,8 @@ const Graph = (() => {
         );
       } else if (t === "oled" || t === "tft") {
         const oled = t === "oled";
-        includes.add(oled ? "Adafruit_SSD1306.h" : "Adafruit_ST7789.h");
-        includes.add("Adafruit_GFX.h");
+        requireHeader(oled ? "Adafruit_SSD1306.h" : "Adafruit_ST7789.h", n.id);
+        requireHeader("Adafruit_GFX.h", n.id);
         g(
           (oled
             ? "Adafruit_SSD1306 " + s + "(128,64,&Wire,-1)"

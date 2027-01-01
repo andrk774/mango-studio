@@ -48,6 +48,7 @@ for marker, value in [
     (
         "APP",
         cat(
+            "studio/lessonTools.js",
             "studio/workbench.js",
             "studio/engineering.js",
             "studio/scenarios.js",
@@ -57,6 +58,8 @@ for marker, value in [
             "studio/breadboard.js",
             "studio/benchSignals.js",
             "studio/benchMeasures.js",
+            "studio/benchTime.js",
+            "studio/networkTrace.js",
             "studio/labExercises.js",
             "studio/bench.js",
             "studio/electronics.js",

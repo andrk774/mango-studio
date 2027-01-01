@@ -15,6 +15,7 @@ function enhanceRetro(retro, draw) {
  <p>${tr("Экспортируйте запись кнопок как проверочную main.c для отдельной копии Retro. Импортируйте журнал P4 с контрольными суммами кадров.", "Export the input recording as a test main.c for a separate Retro copy. Import the P4 frame checksum log.")}</p>
  ${button("p4Test", "main.c")}<input type="file" id="p4Log" accept=".txt,.log"><output id="p4Result"></output></details></div></section>`,
   );
+  LessonTools.editor(container);
   const volume = qs("#vol"),
     light = qs("#light"),
     best = qs("#record"),

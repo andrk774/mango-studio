@@ -294,7 +294,7 @@ function snapshot(e) {
 function complete(room, players, now) {
   players.sort(place);
   const positions = ranks(players, stepSize);
-  players.forEach((p, i) => (p.rank = positions[i]));
+  players.forEach((p, i) => {p.rank = positions[i]; p.phase=room.phase;});
   scores.record(
     room.track,
     players,
@@ -307,6 +307,7 @@ function complete(room, players, now) {
   room.replays.push({
     phase: room.phase,
     players: room.entries.map((e) => ({
+      id:e.id, phase:room.phase, event:room.event,
       name: e.name,
       time: e.flight.t,
       splits: e.flight.splits,

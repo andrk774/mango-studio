@@ -88,7 +88,13 @@ export function compare(a, b) {
     const delta = current.seconds - other.seconds;
     count++;
     total += delta;
-    return { current, other, delta, issue: null };
+    return {
+      current,
+      other,
+      delta,
+      cumulative: count === i + 1 ? total : null,
+      issue: null,
+    };
   });
   return { count, delta: count ? total : null, rows };
 }
@@ -218,13 +224,15 @@ export function compareText(a, b, en = false) {
       " · Δ " +
       (report.delta == null ? "—" : format(report.delta)),
     ...report.rows.map(
-      ({ issue, current, other, delta }, i) =>
+      ({ issue, current, other, delta, cumulative }, i) =>
         "№" +
         (i + 1) +
         " · " +
         (issue
           ? tr("исключён", "excluded") + " · " + messages[issue]
           : format(delta) +
+            " · Σ " +
+            (cumulative == null ? "—" : format(cumulative)) +
             " · " +
             current.distance.toFixed(2) +
             " / " +
@@ -232,4 +240,98 @@ export function compareText(a, b, en = false) {
             " m"),
     ),
   ].join("\n");
+}
+
+export function markWindow(marks, t) {
+  return (marks || [])
+    .filter((m) => m.at <= t && m.at > t - 1.4)
+    .sort((a, b) => a.at - b.at);
+}
+export function practice(records) {
+  const valid = records.filter(
+    (r) =>
+      r.win &&
+      Number.isFinite(r.time) &&
+      r.splits.length === r.course.points.length &&
+      !r.gaps?.length,
+  );
+  if (!valid.length) return null;
+  const runtimes = valid.map((r) => r.time).sort((a, b) => a - b),
+    n = runtimes.length;
+  const med =
+    (runtimes[Math.floor((n - 1) / 2)] + runtimes[Math.floor(n / 2)]) / 2;
+  const chosen = valid.reduce((a, b) =>
+    Math.abs(a.time - med) <= Math.abs(b.time - med) ? a : b,
+  );
+  const spread = (list) => Math.max(...list) - Math.min(...list);
+  const times = valid
+    .slice()
+    .sort((a, b) => a.stamp - b.stamp)
+    .slice(-10)
+    .map((v) => v.time);
+  return {
+    chosen,
+    med,
+    count: n,
+    trend:
+      times.length === 10
+        ? [spread(times.slice(0, 5)), spread(times.slice(5))]
+        : null,
+  };
+}
+
+// Count only changes observable at gates. No interpolated overtakes.
+export function changesAtGates(r, others) {
+  const counts = Array.from({ length: r.splits.length }, () => 0);
+  for (const o of others) {
+    const result = compare(r, o);
+    if (!result) continue;
+    let prior = 0;
+    for (const [i, row] of result.rows.entries()) {
+      if (row.cumulative === null || row.issue) break;
+      const side = Math.sign(row.cumulative);
+      if (side && prior === -side) counts[i]++;
+      if (side) prior = side;
+    }
+  }
+  return counts;
+}
+export function exclusions(record) {
+  const rows = (record.gaps || []).map(([a, b]) => ({
+    a,
+    b,
+    kind: "шаги физики",
+  }));
+  for (let i = 1; i < record.frames.length; i++) {
+    const a = record.frames[i - 1][0],
+      b = record.frames[i][0];
+    if (b - a > 0.075) rows.push({ a, b, kind: "нет отсчётов" });
+  }
+  if (!record.win && record.splits.length < record.course.points.length) {
+    const a = record.splits.at(-1) ?? 0;
+    if (record.time >= a)
+      rows.push({ a, b: record.time, kind: "сектор не завершён" });
+  }
+  return rows.sort((a, b) => a.a - b.a);
+}
+export function referee(clean, adjustments) {
+  if (
+    !Number.isFinite(clean) ||
+    clean < 0 ||
+    !Array.isArray(adjustments) ||
+    adjustments.length > 100 ||
+    adjustments.some((n) => !Number.isFinite(n) || n < 0 || n > 3600)
+  )
+    throw Error("Укажите секунды от 0 до 3600");
+  const penalty = adjustments.reduce((s, x) => s + x, 0);
+  return { clean, penalty, total: clean + penalty };
+}
+/** Local adjudication uses integer milliseconds, like the exported protocol. */
+export function protocolTime(pilot,event,ledger){
+  const base=Math.round(pilot.time*1000);
+  if(!Number.isSafeInteger(base)||base<0)throw Error("Некорректное время заезда");
+  const verdicts=Array.isArray(ledger)&&event&&pilot.id&&pilot.phase?
+    ledger.filter(e=>e&&e.event===event&&e.pilot===pilot.id&&e.phase===pilot.phase&&e.base===base&&Number.isInteger(e.penaltyMs)&&e.penaltyMs>=0&&e.penaltyMs<=3600000):[];
+  const extra=verdicts.slice(0,100).reduce((sum,e)=>sum+e.penaltyMs,0);
+  return {clean:base/1000,penalty:extra/1000,total:(base+extra)/1000};
 }

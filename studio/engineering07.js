@@ -236,7 +236,9 @@ function lampLesson() {
       if (!voice) return available();
       stopReading();
       try {
-        const utterance = new SpeechSynthesisUtterance(message);
+        const utterance = new SpeechSynthesisUtterance(
+          LessonTools.speech(message),
+        );
         utterance.voice = voice;
         utterance.lang = voice.lang;
         utterance.rate = StudioAccess.options().speechRate ?? 1;
