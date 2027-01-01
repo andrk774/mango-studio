@@ -183,6 +183,14 @@ with sync_playwright() as pw:
             p.click(selector)
         visible = p.locator("#home" if selector == "#home" else "#sheet").inner_text()
         assert not any("А" <= c <= "я" for c in visible), (selector, visible[:700])
+        if selector == "[data-act=online]":
+            expect(p.locator('#format option[value="rehearsal"]')).to_have_text("Relay practice")
+            for mode in p.locator("#format option").evaluate_all("opts => opts.map(o => o.value)"):
+                p.select_option("#format", mode)
+                hint = p.locator("#formatTip").inner_text()
+                assert hint and not any("А" <= c <= "я" for c in hint), (mode, hint)
+                if mode == "rehearsal":
+                    expect(p.locator("#formatTip")).to_contain_text("30 seconds")
         if selector not in ("#home", "#edit"):
             p.click("#dismiss")
     p.fill("#trackName", "Тест")
